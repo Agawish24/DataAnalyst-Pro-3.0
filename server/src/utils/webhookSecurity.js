@@ -1,5 +1,6 @@
 const dns = require('dns').promises;
 const net = require('net');
+const https = require('https');
 
 const isPublicIPv4 = (address) => {
   const octets = address.split('.').map(Number);
@@ -48,4 +49,8 @@ const resolvePublicWebhookTarget = async (rawUrl) => {
   return { target, address: addresses[0] };
 };
 
-module.exports = { isPublicAddress, resolvePublicWebhookTarget };
+const createPinnedHttpsAgent = (address) => new https.Agent({
+  lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
+});
+
+module.exports = { isPublicAddress, resolvePublicWebhookTarget, createPinnedHttpsAgent };
