@@ -1156,18 +1156,31 @@ def anomaly_multi_method():
 
 @app.route('/check-syntax', methods=['POST'])
 def check_syntax():
+    from checker import run_checks
+    if not request.is_json:
+        return jsonify({'error': 'Content-Type must be application/json'}), 415
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'error': 'Request body must be a JSON object'}), 400
+    language = body.get('language', 'sql')
+    code = body.get('code', '')
+    if not isinstance(language, str) or language.lower().strip() not in ('sql', 'python', 'py', 'r'):
+        return jsonify({'error': 'language must be sql, python, or r'}), 400
+    if not isinstance(code, str):
+        return jsonify({'error': 'code must be a string'}), 400
+    if len(code) > 100_000:
+        return jsonify({'error': 'code exceeds the 100000 character limit'}), 413
+    if not code.strip():
+        return jsonify({'errors': [], 'count': 0, 'language': language.lower().strip()})
     try:
-        from checker import run_checks
-        body = request.get_json() or {}
-        language = body.get('language', 'sql')
-        code = body.get('code', '')
-        if not code:
-            return jsonify({'errors': [], 'count': 0})
         errors = run_checks(language, code)
-        return jsonify({'errors': errors, 'count': len(errors), 'language': language})
-    except Exception as e:
-        import traceback
-        return jsonify({'error': str(e), 'trace': traceback.format_exc()}), 500
+        return jsonify({'errors': errors, 'count': len(errors), 'language': language.lower().strip()})
+    except (ValueError, TypeError) as e:
+        logger.warning('Syntax check rejected invalid input: %s', type(e).__name__)
+        return jsonify({'error': 'Invalid syntax-check input'}), 400
+    except Exception:
+        logger.exception('Syntax checker failed')
+        return jsonify({'error': 'Syntax checker failed'}), 500
 
 
 # ── Explainable AI (SHAP-style permutation importance) ────────────────────────
