@@ -274,10 +274,14 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     }
 
     const axios = require('axios');
+    const { fetchPublicHttps } = require('../utils/webhookSecurity');
     const { Readable } = require('stream');
     const csvParser = require('csv-parser');
 
-    const r = await axios.get(csvUrl, { responseType: 'text', timeout: 15000, headers: { Accept: 'text/csv' } });
+    const r = await fetchPublicHttps(axios, csvUrl, {
+      responseType: 'text', timeout: 15000, maxContentLength: 50 * 1024 * 1024,
+      headers: { Accept: 'text/csv' },
+    });
     const content = r.data;
 
     const rows = [];
