@@ -111,12 +111,22 @@ const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
       ? absDev[Math.floor(absDev.length / 2)]
       : (absDev[absDev.length / 2 - 1] + absDev[absDev.length / 2]) / 2;
     center = median;
-    // Zero MAD means all values are identical — no outliers possible
-    scale = madMedian === 0 ? null : madMedian * 1.4826; // consistency constant for normal distribution
+    // Zero MAD means more than 50% of values equal the median, but outliers may still exist
+    // (e.g. [1, 1, 1, 1, 100] has MAD=0 but 100 is extreme). Fall back to IQR-based scale.
+    if (madMedian === 0) {
+      const q1 = quantile(s, 0.25);
+      const q3 = quantile(s, 0.75);
+      const iqr = q3 - q1;
+      // Use IQR if available, otherwise use distance from median to furthest value
+      scale = iqr > 0 ? iqr * 1.4826 : (Math.max(...vals) - median > 0 ? Math.max(...vals) - median : null);
+    } else {
+      scale = madMedian * 1.4826; // consistency constant for normal distribution
+    }
   } else {
     const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
     const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
     center = mean;
+    // Zero standard deviation means all values identical — no outliers possible
     scale = std === 0 ? null : std;
   }
   return rows.filter(row => {

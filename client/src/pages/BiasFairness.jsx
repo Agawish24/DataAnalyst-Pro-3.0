@@ -68,8 +68,8 @@ export default function BiasFairness() {
 
   const fs = result?.fairness_summary;
   const insufficientData = fs?.insufficient_data || false;
-  const verdict = fs?.verdict || 'FAIR';
-  const vstyle = VERDICT_STYLES[verdict] || VERDICT_STYLES.FAIR;
+  const verdict = fs?.verdict || 'INSUFFICIENT_DATA';
+  const vstyle = VERDICT_STYLES[verdict] || VERDICT_STYLES.INSUFFICIENT_DATA;
   const VIcon = vstyle.icon;
 
   const clamp01 = (v) => Math.max(0, Math.min(1, v || 0));

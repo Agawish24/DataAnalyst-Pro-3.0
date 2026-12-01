@@ -1150,6 +1150,7 @@ def anomaly_multi_method():
         # ── Method 3: Isolation Forest ────────────────────────────────────────
         iso_flags = np.zeros(n, dtype=bool)
         iso_scores = np.zeros(n)
+        iso_succeeded = False
         try:
             X = df[numeric_cols].apply(pd.to_numeric, errors='coerce').fillna(0)
             scaler = StandardScaler()
@@ -1158,11 +1159,13 @@ def anomaly_multi_method():
             iso_preds = iso.fit_predict(X_s)
             iso_scores = iso.decision_function(X_s)
             iso_flags = iso_preds == -1
+            iso_succeeded = True
         except Exception:
             pass
 
         # ── Method 4: DBSCAN ─────────────────────────────────────────────────
         dbscan_flags = np.zeros(n, dtype=bool)
+        dbscan_succeeded = False
         try:
             X = df[numeric_cols].apply(pd.to_numeric, errors='coerce').fillna(0)
             scaler2 = StandardScaler()
@@ -1170,6 +1173,7 @@ def anomaly_multi_method():
             db = DBSCAN(eps=0.8, min_samples=max(3, int(n * 0.01)))
             db_labels = db.fit_predict(X_s2)
             dbscan_flags = db_labels == -1
+            dbscan_succeeded = True
         except Exception:
             pass
 
@@ -1179,18 +1183,6 @@ def anomaly_multi_method():
         method_names = []
         method_flags.append(zscore_flags); method_names.append('zscore')
         method_flags.append(iqr_flags); method_names.append('iqr')
-        
-        iso_succeeded = True
-        try:
-            pass  # iso_flags already set above
-        except Exception:
-            iso_succeeded = False
-        
-        dbscan_succeeded = True
-        try:
-            pass  # dbscan_flags already set above
-        except Exception:
-            dbscan_succeeded = False
         
         if iso_succeeded:
             method_flags.append(iso_flags); method_names.append('isolation_forest')
@@ -1246,8 +1238,25 @@ def anomaly_multi_method():
         for col in numeric_cols:
             col_anomaly_counts[col] = int(sum(1 for i in range(n) if zscore_values[col][i] > zscore_threshold))
 
+        # ── Aggregate results ─────────────────────────────────────────────────
+        # Report only methods that actually succeeded
+        methods_succeeded = ['zscore', 'iqr']
+        if iso_succeeded:
+            methods_succeeded.append('isolation_forest')
+        if dbscan_succeeded:
+            methods_succeeded.append('dbscan')
+
+        methods_agreement = {
+            'zscore_flagged': int(zscore_flags.sum()),
+            'iqr_flagged': int(iqr_flags.sum()),
+        }
+        if iso_succeeded:
+            methods_agreement['isolation_forest_flagged'] = int(iso_flags.sum())
+        if dbscan_succeeded:
+            methods_agreement['dbscan_flagged'] = int(dbscan_flags.sum())
+
         return jsonify({
-            'methods': ['zscore', 'iqr', 'isolation_forest', 'dbscan'],
+            'methods': methods_succeeded,
             'summary': {
                 'total_rows': n,
                 'anomalies_found': int(is_anomaly.sum()),
@@ -1461,20 +1470,7 @@ def bias_check():
         if target_col == protected_col:
             return jsonify({'error': 'Target and protected column must differ'}), 400
 
-        # Validate target is binary
-        y_raw = df[target_col].astype(str)
-        unique_classes = y_raw.unique()
-        if len(unique_classes) != 2:
-            if not positive_class or positive_class not in unique_classes:
-                return jsonify({
-                    'error': f'Target column "{target_col}" has {len(unique_classes)} unique values ({list(unique_classes)}). Bias check requires a binary target. Specify positive_class to binarize, or choose a binary target column.'
-                }), 400
-            # Binarize: positive_class → 1, everything else → 0
-            y_binary_raw = (y_raw == positive_class).astype(int)
-        else:
-            y_binary_raw = None  # Will encode below
-
-        # Detect high-cardinality numeric protected attribute
+        # Detect high-cardinality numeric protected attribute BEFORE cleaning
         is_high_card, nunique, total = _detect_high_cardinality(df, protected_col)
         protected_was_binned = False
         if is_high_card:
@@ -1499,9 +1495,24 @@ def bias_check():
                     'total_rows': total,
                 }), 400
 
+        # Clean the dataframe FIRST, then derive target labels from cleaned data
+        # This prevents row misalignment between y_raw and the feature matrix
         df = df.dropna(subset=[target_col, protected_col]).copy()
         if len(df) < 20:
             return jsonify({'error': 'Need at least 20 valid rows after filtering missing values'}), 400
+
+        # Validate target is binary (after cleaning)
+        y_raw = df[target_col].astype(str)
+        unique_classes = y_raw.unique()
+        if len(unique_classes) != 2:
+            if not positive_class or positive_class not in unique_classes:
+                return jsonify({
+                    'error': f'Target column "{target_col}" has {len(unique_classes)} unique values ({list(unique_classes)}). Bias check requires a binary target. Specify positive_class to binarize, or choose a binary target column.'
+                }), 400
+            # Binarize: positive_class → 1, everything else → 0
+            y_binary_raw = (y_raw == positive_class).astype(int)
+        else:
+            y_binary_raw = None  # Will encode below
 
         if not feature_cols:
             feature_cols = [c for c in df.columns if c not in [target_col, protected_col]]
@@ -1519,7 +1530,7 @@ def bias_check():
             X[col] = LabelEncoder().fit_transform(X[col].astype(str))
         X = X.fillna(X.mean(numeric_only=True)).fillna(0)
 
-        # Determine positive class and binarize target
+        # Determine positive class and binarize target from CLEANED data
         if y_binary_raw is not None:
             # Multiclass target binarized by positive_class
             y_binary = y_binary_raw
@@ -1600,15 +1611,29 @@ def bias_check():
         dp_diff = max(0.0, min(1.0, dp_diff))
 
         # Equalized odds: max difference in TPR AND FPR across groups (only where defined)
-        tpr_diff = round(max(tprs) - min(tprs), 4) if len(tprs) > 1 else 0.0
-        fpr_diff = round(max(fprs) - min(fprs), 4) if len(fprs) > 1 else 0.0
-        eo_diff = round(max(tpr_diff, fpr_diff), 4)
-        eo_diff = max(0.0, min(1.0, eo_diff))
+        # If fewer than 2 groups have defined rates, the difference is undefined (None), not 0
+        if len(tprs) > 1:
+            tpr_diff = round(max(tprs) - min(tprs), 4)
+        else:
+            tpr_diff = None  # Undefined: cannot compare with < 2 valid rates
+        if len(fprs) > 1:
+            fpr_diff = round(max(fprs) - min(fprs), 4)
+        else:
+            fpr_diff = None  # Undefined: cannot compare with < 2 valid rates
 
-        fairness_score = int(max(0, min(100, 100 - dp_diff * 100 - eo_diff * 50)))
+        # Equalized odds is undefined if either TPR or FPR difference is undefined
+        if tpr_diff is not None and fpr_diff is not None:
+            eo_diff = round(max(tpr_diff, fpr_diff), 4)
+            eo_diff = max(0.0, min(1.0, eo_diff))
+        else:
+            eo_diff = None  # Undefined
+
+        fairness_score = int(max(0, min(100, 100 - dp_diff * 100 - (eo_diff or 0) * 50)))
         if insufficient_data:
             verdict = 'INSUFFICIENT_DATA'
         elif all_zero_rates:
+            verdict = 'INSUFFICIENT_DATA'
+        elif eo_diff is None or tpr_diff is None or fpr_diff is None:
             verdict = 'INSUFFICIENT_DATA'
         else:
             di_ok = disparate_impact is not None and disparate_impact >= 0.8
@@ -2026,6 +2051,8 @@ def causal():
             for col in Xc.select_dtypes(include='object').columns:
                 Xc[col] = LabelEncoder().fit_transform(Xc[col].astype(str))
             Xc = Xc.fillna(Xc.mean(numeric_only=True)).fillna(0).values
+
+            # IPW estimation (independent of regression)
             try:
                 prop = LogisticRegression(max_iter=200, random_state=42)
                 prop.fit(Xc, T)
@@ -2039,15 +2066,19 @@ def causal():
 
                 w = T / ps - (1 - T) / (1 - ps)
                 ipw_ate = round(float((w * Y).mean()), 4)
+            except Exception as e:
+                logger.exception(f'causal IPW error: {e}')
+                ipw_failed = True
 
+            # Regression adjustment (independent of IPW)
+            try:
                 Xf = np.column_stack([Xc, T.reshape(-1, 1)])
                 om = LinearRegression(); om.fit(Xf, Y)
                 Xt1 = np.column_stack([Xc, np.ones((len(Xc), 1))])
                 Xt0 = np.column_stack([Xc, np.zeros((len(Xc), 1))])
                 reg_ate = round(float((om.predict(Xt1) - om.predict(Xt0)).mean()), 4)
             except Exception as e:
-                logger.exception(f'causal adjustment error: {e}')
-                ipw_failed = True
+                logger.exception(f'causal regression error: {e}')
                 reg_failed = True
 
         # Bootstrap CI matching the reported estimator (prefer IPW, then regression, then naive)
@@ -2055,6 +2086,10 @@ def causal():
         boot = []
         use_ipw = not ipw_failed and control_cols
         use_reg = not reg_failed and control_cols
+        n_ipw_success = 0
+        n_reg_success = 0
+        n_naive_success = 0
+        n_skipped = 0
         for _ in range(300):
             idx = rng.choice(len(df_valid), len(df_valid), replace=True)
             tb, yb = T[idx], Y[idx]
@@ -2071,11 +2106,14 @@ def causal():
                         ps_b_raw = prop_b.predict_proba(Xcb)[:, 1]
                         # Check overlap on unclipped bootstrap scores
                         if ps_b_raw.min() < 0.01 or ps_b_raw.max() > 0.99:
+                            n_skipped += 1
                             continue  # Skip this replicate — poor overlap
                         ps_b = np.clip(ps_b_raw, 0.05, 0.95)
                         w_b = tb / ps_b - (1 - tb) / (1 - ps_b)
                         boot.append(float((w_b * yb).mean()))
+                        n_ipw_success += 1
                     except Exception:
+                        n_skipped += 1
                         continue  # Skip failed replicate — do not contaminate with naive
                 elif use_reg:
                     # Bootstrap regression-adjusted ATE
@@ -2090,18 +2128,32 @@ def causal():
                         Xt1b = np.column_stack([Xcb, np.ones((len(Xcb), 1))])
                         Xt0b = np.column_stack([Xcb, np.zeros((len(Xcb), 1))])
                         boot.append(float((om_b.predict(Xt1b) - om_b.predict(Xt0b)).mean()))
+                        n_reg_success += 1
                     except Exception:
+                        n_skipped += 1
                         continue  # Skip failed replicate
                 else:
                     boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
+                    n_naive_success += 1
 
-        if boot:
+        MIN_BOOTSTRAP_REPLICATES = 50
+        if len(boot) >= MIN_BOOTSTRAP_REPLICATES:
             ci_low = round(float(np.percentile(boot, 2.5)), 4)
             ci_high = round(float(np.percentile(boot, 97.5)), 4)
             ci_method = 'bootstrap_ipw' if use_ipw else ('bootstrap_regression' if use_reg else 'bootstrap_naive')
+            ci_replicates = len(boot)
+            ci_skipped = n_skipped
+        elif len(boot) > 0:
+            # Too few replicates for a defensible CI — report as unavailable
+            ci_low, ci_high = None, None
+            ci_method = 'insufficient_replicates'
+            ci_replicates = len(boot)
+            ci_skipped = n_skipped
         else:
-            ci_low, ci_high = naive_ate, naive_ate
+            ci_low, ci_high = None, None
             ci_method = 'none'
+            ci_replicates = 0
+            ci_skipped = n_skipped
 
         cov_balance = []
         for col in control_cols[:8]:
