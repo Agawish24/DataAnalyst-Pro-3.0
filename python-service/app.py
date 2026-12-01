@@ -537,9 +537,9 @@ def monte_carlo():
             'confidence_band_50':   [pct_values.get('25'), pct_values.get('75')],
             'samples':              [round(float(x), 4) for x in composite_arr[:200]],
         })
-    except Exception as e:
-        import traceback
-        return jsonify({'error': str(e), 'trace': traceback.format_exc()}), 500
+    except Exception:
+        logger.exception('Monte Carlo simulation failed')
+        return jsonify({'error': 'Monte Carlo simulation failed'}), 500
 
 
 @app.route('/prophet-forecast', methods=['POST'])
