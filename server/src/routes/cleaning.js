@@ -7,7 +7,17 @@ const {
   labelEncode, cleanText, validateConstraint, getDataQuality,
 } = require('../helpers/dataClean');
 
-const router = express.Router();
+const router = express.Router();\n\nconst requireDatasetOwner = async (req, res, next) => {
+  try {
+    if (!/^[1-9]\\d*$/.test(String(req.params.datasetId))) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const r = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [req.params.datasetId]);
+    if (!r.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(r.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
+    req.dataset = r.rows[0]; next();
+  } catch { res.status(500).json({ error: 'Dataset access check failed' }); }
+};
+
+
 
 const getTableRows = async (datasetId) => {
   const data = await pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index LIMIT 10000`);
@@ -45,7 +55,7 @@ router.get('/', authenticate, async (req, res) => {
 });
 
 // Apply a cleaning operation
-router.post('/:datasetId/apply', authenticate, async (req, res) => {
+router.post('/:datasetId/apply', authenticate, requireDatasetOwner, async (req, res) => {
   try {
     const { datasetId } = req.params;
     const { operation, parameters = {} } = req.body;
@@ -83,7 +93,7 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
 });
 
 // Preview cleaning without applying
-router.post('/:datasetId/preview', authenticate, async (req, res) => {
+router.post('/:datasetId/preview', authenticate, requireDatasetOwner, async (req, res) => {
   try {
     const { operation, parameters = {} } = req.body;
     let rows = await getTableRows(req.params.datasetId);
@@ -110,7 +120,7 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
 });
 
 // Alias: /scan → /quality
-router.get('/:datasetId/scan', authenticate, async (req, res) => {
+router.get('/:datasetId/scan', authenticate, requireDatasetOwner, async (req, res) => {
   try {
     const rows = await getTableRows(req.params.datasetId);
     res.json(getDataQuality(rows));
@@ -118,7 +128,7 @@ router.get('/:datasetId/scan', authenticate, async (req, res) => {
 });
 
 // Quality report
-router.get('/:datasetId/quality', authenticate, async (req, res) => {
+router.get('/:datasetId/quality', authenticate, requireDatasetOwner, async (req, res) => {
   try {
     const rows = await getTableRows(req.params.datasetId);
     res.json(getDataQuality(rows));
@@ -128,7 +138,7 @@ router.get('/:datasetId/quality', authenticate, async (req, res) => {
 });
 
 // Cleaning history
-router.get('/:datasetId/history', authenticate, async (req, res) => {
+router.get('/:datasetId/history', authenticate, requireDatasetOwner, async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM data_cleaning_jobs WHERE dataset_id=$1 ORDER BY created_at DESC', [req.params.datasetId]);
     res.json(result.rows);
