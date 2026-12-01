@@ -343,10 +343,13 @@ router.post('/v1/query', apiKeyAuth, async (req, res) => {
       return apiError(res, 403, 'READ_ONLY_VIOLATION', 'Only a single simple SELECT over the selected dataset is allowed');
     }
     const relations = [...normalized.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)/gi)];
-    if (relations.length !== 1 || relations[0][1].toLowerCase() !== 'dataset') {
-      return apiError(res, 403, 'TABLE_NOT_ALLOWED', 'Queries may reference only the selected dataset');
+    const fromClause = normalized.match(/\bFROM\s+dataset\b([\s\S]*?)(?=\bWHERE\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i);
+    if (relations.length !== 1 || relations[0][1].toLowerCase() !== 'dataset' ||
+        !fromClause || /,|\bJOIN\b/i.test(fromClause[1])) {
+      return apiError(res, 403, 'TABLE_NOT_ALLOWED', 'Queries may reference only the selected dataset without joins');
     }
-    const safeSql = normalized.replace(/\bFROM\s+dataset\b/i, `FROM "data_${Number(dataset_id)}"`);
+    const datasetSql = normalized.replace(/\bFROM\s+dataset\b/i, `FROM "data_${Number(dataset_id)}"`);
+    const safeSql = `SELECT * FROM (${datasetSql}) AS api_result LIMIT 10000`;
 
     client = await pool.connect();
     await client.query('BEGIN READ ONLY');
@@ -375,6 +378,9 @@ router.post('/v1/query', apiKeyAuth, async (req, res) => {
 router.get('/v1/profile/:datasetId', apiKeyAuth, async (req, res) => {
   if (!hasPermission(req.apiKey, 'read')) return apiError(res, 403, 'PERMISSION_DENIED', 'This key does not have read permission');
   try {
+    if (!/^[1-9]\d*$/.test(req.params.datasetId)) return apiError(res, 400, 'INVALID_DATASET_ID', 'dataset id must be a positive integer');
+    const owned = await pool.query('SELECT id FROM datasets WHERE id=$1 AND uploaded_by=$2', [req.params.datasetId, req.apiKey.user_id]);
+    if (!owned.rows.length) return apiError(res, 404, 'DATASET_NOT_FOUND', 'Dataset not found');
     const cached = await pool.query(
       'SELECT * FROM data_profiles WHERE dataset_id=$1 ORDER BY generated_at DESC LIMIT 1',
       [req.params.datasetId]
