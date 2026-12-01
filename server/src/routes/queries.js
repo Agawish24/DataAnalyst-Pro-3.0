@@ -96,7 +96,7 @@ const executeSQL = async (req, res) => {
     await client.query("SET LOCAL lock_timeout = '1000ms'");
 
     const started = Date.now();
-    const result = await client.query(\`SELECT * FROM (\${resolvedSQL}) AS _dap_query_result LIMIT 10000\`);
+    const result = await client.query('SELECT * FROM (' + resolvedSQL + ') AS _dap_query_result LIMIT 10000');
     const executionTime = Date.now() - started;
     await client.query('COMMIT');
     transactionOpen = false;
