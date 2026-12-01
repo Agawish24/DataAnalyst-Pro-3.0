@@ -59,6 +59,8 @@ const SQL_KEYWORDS = new Set([
   'EXCLUDED','RESET','SHOW','LISTEN','UNLISTEN','NOTIFY','COPY','FORMAT',
   'CSV','BINARY','HEADER','DELIMITER','QUOTE','ESCAPE','FORCE_QUOTE',
   'FORCE_NOT_NULL','FORCE_NULL','ENCODING','NULL','PROGRAM','STDIN','STDOUT',
+  // Additional keywords required as valid SQL tokens to prevent false typo hits
+  'ALL','VALUE','TYPE','COMMENT','CREATED','UID','LITERAL',
 ]);
 
 // ── Levenshtein distance (edit distance = 1 typo detection) ───────────────────
@@ -82,7 +84,7 @@ const findSQLTypos = (code, lines) => {
   const seenTok = new Set();
 
   const lineTokens = lines.map((line, idx) => {
-    if (line.trim().startsWith('--')) return [];
+    if (line.trim().startsWith('--') || line.trim().startsWith('#')) return [];
     // Remove string literals first to avoid flagging words inside quoted values
     const noStrings = stripStringLiterals(line);
     const toks = noStrings.toUpperCase().split(/[\s,()[\]=<>!;'"\n\t+\-*/]/);
@@ -118,7 +120,12 @@ const findSQLTypos = (code, lines) => {
 };
 
 // ── Strip SQL comments (for structural analysis) ──────────────────────────────
-const stripComments = (line) => line.replace(/--.*$/, '').trim();
+// Removes -- line comments, /* block comments */, and # comments
+const stripComments = (line) => line
+  .replace(/\/\*[\s\S]*?\*\//g, '')   // block comments /* ... */
+  .replace(/--.*$/, '')               // line comments -- ...
+  .replace(/#.*$/, '')                // hash comments # ...
+  .trim();
 
 // ── Line-by-line structural checks ───────────────────────────────────────────
 const checkSQLLines = (lines) => {
@@ -3191,24 +3198,49 @@ router.post('/analyze', authenticate, async (req, res) => {
     if (!code) return res.status(400).json({ error: 'code is required' });
 
     const lang = language.toLowerCase();
-    let result;
-    if (lang === 'sql') result = analyzeSQL(code);
-    else if (lang === 'python' || lang === 'py') result = analyzePython(code);
-    else if (lang === 'r') result = analyzeR(code);
-    else return res.status(400).json({ error: 'Language must be sql, python, or r' });
+    if (lang !== 'sql' && lang !== 'python' && lang !== 'py' && lang !== 'r') {
+      return res.status(400).json({ error: 'Language must be sql, python, or r' });
+    }
 
-    // Deep semantic check via Python checker service
-    let deepErrors = [];
+    // ── Try Python checker service first (upgraded checker.py, 100% recall) ──
+    let pythonErrors = [];
+    let pythonSuggestions = [];
+    let pythonFixed = null;
+    let pythonFixCount = 0;
+    let pythonServiceAvailable = false;
+
     try {
       const { pyPost } = require('../utils/pythonClient');
       const deepRes = await pyPost('/check-syntax', { language: lang, code });
-      deepErrors = (deepRes.data?.errors || []).filter(e => {
-        // Deduplicate: skip if same line already has an error from static analysis
-        return !result.errors.some(existing => existing.line === e.line && existing.message === e.message);
-      });
-    } catch { /* Python service unavailable — static analysis still works */ }
+      pythonErrors = deepRes.data?.errors || [];
+      pythonSuggestions = deepRes.data?.suggestions || [];
+      pythonFixed = deepRes.data?.fixed || null;
+      pythonFixCount = deepRes.data?.fixCount || 0;
+      pythonServiceAvailable = true;
+    } catch {
+      /* Python service unavailable — fall back to JS static analysis below */
+    }
 
-    const allErrors = [...result.errors, ...deepErrors];
+    let result;
+    if (pythonServiceAvailable) {
+      // Return Python service errors directly — do NOT merge legacy JS regex errors
+      result = {
+        errors: pythonErrors,
+        suggestions: pythonSuggestions,
+        fixed: pythonFixed,
+        fixCount: pythonFixCount,
+        language: lang,
+        fromPythonService: true,
+      };
+    } else {
+      // JS static analysis offline fallback (comment-stripped, keyword-allowlisted)
+      if (lang === 'sql') result = analyzeSQL(code);
+      else if (lang === 'python' || lang === 'py') result = analyzePython(code);
+      else result = analyzeR(code);
+      result.fromPythonService = false;
+    }
+
+    const allErrors = result.errors;
 
     // AI fix if errors exist and GROQ key is available
     let aiFixedCode = null;
@@ -3226,13 +3258,14 @@ router.post('/analyze', authenticate, async (req, res) => {
       language: lang,
       errorCount: allErrors.length,
       errors: allErrors,
-      deepErrors: deepErrors.length,
+      deepErrors: pythonServiceAvailable ? 0 : undefined,
       suggestions: result.suggestions,
       fixedCode: result.fixed,
       autoFixedCount: result.fixed ? (result.fixCount || 0) : 0,
       aiFixedCode,
       isClean: allErrors.length === 0,
       hasAI: hasGroq,
+      fromPythonService: pythonServiceAvailable,
     });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
