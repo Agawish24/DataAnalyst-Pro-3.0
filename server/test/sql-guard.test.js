@@ -31,6 +31,15 @@ test('does not mistake comment markers inside strings for comments', () => {
   assert.equal(validateReadOnlySql('SELECT 1 /* comment */').ok, false);
 });
 
+test('rejects privileged PostgreSQL functions even inside SELECT', () => {
+  for (const sql of [
+    "SELECT pg_read_file('/etc/passwd')",
+    "SELECT pg_ls_dir('/')",
+    "SELECT set_config('statement_timeout', '0', false)",
+    "SELECT pg_advisory_lock(1)",
+  ]) assert.equal(validateReadOnlySql(sql).ok, false, sql);
+});
+
 test('rejects malformed, oversized, and null-byte input', () => {
   assert.equal(validateReadOnlySql('   ').ok, false);
   assert.equal(validateReadOnlySql('SELECT ' + 'x'.repeat(10001)).ok, false);
