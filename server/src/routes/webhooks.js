@@ -1,5 +1,7 @@
 const express = require('express');
 const https = require('https');
+const dns = require('dns').promises;
+const net = require('net');
 const crypto = require('crypto');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
@@ -14,6 +16,78 @@ const signPayload = (body) => {
 };
 
 const router = express.Router();
+
+const isPublicIPv4 = (address) => {
+  const octets = address.split('.').map(Number);
+  if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b, d] = octets;
+  return !(
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 192 && b === 0) ||
+    (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+    (a === 203 && b === 0 && d === 113)
+  );
+};
+
+const isPublicAddress = (address) => {
+  const family = net.isIP(address);
+  if (family === 4) return isPublicIPv4(address);
+  if (family !== 6) return false;
+  const normalized = address.toLowerCase();
+  if (normalized.startsWith('::ffff:')) return isPublicIPv4(normalized.slice(7));
+  // Permit global-unicast IPv6 only; reject unspecified, loopback, ULA,
+  // link-local, multicast, and documentation ranges.
+  return /^[23]/.test(normalized) && !normalized.startsWith('2001:db8:');
+};
+
+const resolvePublicWebhookTarget = async (rawUrl) => {
+  let target;
+  try { target = new URL(rawUrl); } catch { throw new Error('Webhook URL is invalid'); }
+  if (target.protocol !== 'https:' || target.username || target.password || (target.port && target.port !== '443')) {
+    throw new Error('Webhook URL must be HTTPS on the standard port and cannot include credentials');
+  }
+  const hostname = target.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    throw new Error('Webhook destination is not publicly routable');
+  }
+  const addresses = net.isIP(hostname)
+    ? [{ address: hostname, family: net.isIP(hostname) }]
+    : await dns.lookup(hostname, { all: true, verbatim: true });
+  if (!addresses.length || addresses.some(item => !isPublicAddress(item.address))) {
+    throw new Error('Webhook destination resolves to a non-public address');
+  }
+  return { target, address: addresses[0] };
+};
+
+const dispatchWebhook = async (webhook, payload, timeout) => {
+  const method = String(webhook.method || 'POST').toUpperCase();
+  if (!['POST', 'PUT', 'PATCH'].includes(method)) throw new Error('Unsupported webhook method');
+  const { target, address } = await resolvePublicWebhookTarget(webhook.url);
+  const pinnedAgent = new https.Agent({
+    lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
+  });
+  const headers = webhook.headers && typeof webhook.headers === 'object' && !Array.isArray(webhook.headers)
+    ? { ...webhook.headers } : {};
+  delete headers.host;
+  delete headers.Host;
+  return axios({
+    method,
+    url: target.toString(),
+    headers: { 'Content-Type': 'application/json', ...headers, ...signPayload(payload) },
+    data: payload,
+    timeout,
+    maxRedirects: 0,
+    proxy: false,
+    httpsAgent: pinnedAgent,
+    validateStatus: () => true,
+  });
+};
+
 
 // ── Groq AI narrative ────────────────────────────────────────────────────────
 const groqChat = (messages) => new Promise((resolve, reject) => {
@@ -157,6 +231,13 @@ router.post('/', authenticate, async (req, res) => {
       shared = false, min_interval_minutes = null,
     } = req.body;
     if (!name || !url) return res.status(400).json({ error: 'name and url required' });
+    try { await resolvePublicWebhookTarget(url); } catch (error) { return res.status(400).json({ error: error.message }); }
+    if (dataset_id !== undefined && dataset_id !== null) {
+      if (!/^[1-9]\\d*$/.test(String(dataset_id))) return res.status(400).json({ error: 'Invalid dataset ID' });
+      const datasetResult = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [dataset_id]);
+      if (!datasetResult.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+      if (req.user.role !== 'admin' && String(datasetResult.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
+    }
 
     // Build rules array — support both legacy single-rule and new multi-rule
     let finalRules = rules;
@@ -182,6 +263,9 @@ router.post('/', authenticate, async (req, res) => {
 router.put('/:id', authenticate, async (req, res) => {
   try {
     const { name, url, is_active, metric_col, threshold_column, operator, threshold_operator, threshold_value, event_type, event } = req.body;
+    if (url !== undefined) {
+      try { await resolvePublicWebhookTarget(url); } catch (error) { return res.status(400).json({ error: error.message }); }
+    }
     const r = await pool.query(
       `UPDATE webhooks SET
          name=COALESCE($1,name), url=COALESCE($2,url), is_active=COALESCE($3,is_active),
@@ -219,12 +303,13 @@ router.post('/:id/test', authenticate, async (req, res) => {
     const wh = r.rows[0];
     const payload = { event: 'test', webhook: wh.name, timestamp: new Date().toISOString(), message: 'Test trigger from DataAnalyst Pro' };
     try {
-      const resp = await axios({ method: wh.method || 'POST', url: wh.url, headers: { 'Content-Type': 'application/json', ...(wh.headers || {}), ...signPayload(payload) }, data: payload, timeout: 10000 });
-      await writeAudit(wh.id, 'test_ok', req.user.id, { status: resp.status });
-      res.json({ ok: true, status: resp.status });
+      const resp = await dispatchWebhook(wh, payload, 10000);
+      const ok = resp.status >= 200 && resp.status < 300;
+      await writeAudit(wh.id, ok ? 'test_ok' : 'test_failed', req.user.id, { status: resp.status });
+      res.json({ ok, status: resp.status });
     } catch (e) {
       await writeAudit(wh.id, 'test_failed', req.user.id, { error: e.message });
-      res.json({ ok: false, error: e.message });
+      res.json({ ok: false, error: 'Webhook test delivery failed' });
     }
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -282,8 +367,9 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
     // ── Dispatch webhook ─────────────────────────────────────────────
     let dispatchOk = false, responseStatus = 0;
     try {
-      const resp = await axios({ method: wh.method || 'POST', url: wh.url, headers: { 'Content-Type': 'application/json', ...(wh.headers || {}), ...signPayload(payload) }, data: payload, timeout: 12000 });
-      dispatchOk = true; responseStatus = resp.status;
+      const resp = await dispatchWebhook(wh, payload, 12000);
+      responseStatus = resp.status;
+      dispatchOk = resp.status >= 200 && resp.status < 300;
     } catch (e) { responseStatus = e.response?.status || 0; }
 
     // ── Persist: update webhook + write history + lineage in parallel ─
