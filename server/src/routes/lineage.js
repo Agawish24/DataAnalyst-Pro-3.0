@@ -2,6 +2,7 @@ const express = require('express');
 const https = require('https');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { requireDatasetOwner } = require('../middleware/datasetAccess');
 
 const router = express.Router();
 
@@ -98,7 +99,10 @@ router.get('/edges', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/datasets', authenticate, async (req, res) => {
   try {
-    const datasets = await pool.query('SELECT id, name, row_count, created_at FROM datasets ORDER BY name');
+    const datasets = await pool.query(
+      `SELECT id, name, row_count, created_at FROM datasets WHERE ($1 = 'admin' OR uploaded_by = $2) ORDER BY name`,
+      [req.user.role, req.user.id]
+    );
     const nodeCountsRes = await pool.query(
       `SELECT ln.node_id, COUNT(*) as edge_count FROM lineage_edges le
        JOIN lineage_nodes ln ON le.source_node = ln.node_id
@@ -115,7 +119,7 @@ router.get('/datasets', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 // GET /lineage/:datasetId  — full lineage graph
 // ═══════════════════════════════════════════════════════════════════════════
-router.get('/:datasetId', authenticate, async (req, res) => {
+router.get('/:datasetId', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const dsId = req.params.datasetId;
     const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
@@ -236,7 +240,7 @@ router.get('/:datasetId', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 // GET /lineage/:datasetId/impact  — column change impact analysis
 // ═══════════════════════════════════════════════════════════════════════════
-router.get('/:datasetId/impact', authenticate, async (req, res) => {
+router.get('/:datasetId/impact', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const dsId = req.params.datasetId;
     const targetCol = req.query.column || null;
@@ -302,7 +306,7 @@ router.get('/:datasetId/impact', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 // GET /lineage/:datasetId/governance  — column governance metadata
 // ═══════════════════════════════════════════════════════════════════════════
-router.get('/:datasetId/governance', authenticate, async (req, res) => {
+router.get('/:datasetId/governance', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const dsId = req.params.datasetId;
     const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
@@ -351,7 +355,7 @@ router.get('/:datasetId/governance', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 // POST /lineage/:datasetId/narrative  — AI-generated lineage narrative
 // ═══════════════════════════════════════════════════════════════════════════
-router.post('/:datasetId/narrative', authenticate, async (req, res) => {
+router.post('/:datasetId/narrative', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     if (!process.env.GROQ_API_KEY) return res.status(503).json({ error: 'GROQ_API_KEY not configured' });
 
@@ -394,7 +398,7 @@ ${lineageSummary ? `Additional context: ${lineageSummary}` : ''}
 // POST /lineage/:datasetId/annotations — add annotation
 // DELETE /lineage/annotations/:id
 // ═══════════════════════════════════════════════════════════════════════════
-router.get('/:datasetId/annotations', authenticate, async (req, res) => {
+router.get('/:datasetId/annotations', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const { nodeId } = req.query;
     const base = `SELECT la.*, u.name as user_name, u.email as user_email
@@ -410,7 +414,7 @@ router.get('/:datasetId/annotations', authenticate, async (req, res) => {
   }
 });
 
-router.post('/:datasetId/annotations', authenticate, async (req, res) => {
+router.post('/:datasetId/annotations', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const { nodeId, nodeLabel, content, annotationType = 'comment' } = req.body;
     if (!content?.trim()) return res.status(400).json({ error: 'Content required' });
