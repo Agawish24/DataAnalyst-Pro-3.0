@@ -126,14 +126,13 @@ def regression():
         X = df_clean[features]
         y = df_clean[target]
 
-        class_counts = np.bincount(y)
-        if len(class_counts) < 2 or class_counts.min() < 2:
-            return jsonify({'error': 'Each target class must contain at least 2 complete rows'}), 400
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
         scaler = StandardScaler()
         X_train_s = scaler.fit_transform(X_train)
         X_test_s = scaler.transform(X_test)
 
+        if model_type not in ('linear', 'random_forest'):
+            return jsonify({'error': 'model must be linear or random_forest'}), 400
         if model_type == 'random_forest':
             model = RandomForestRegressor(n_estimators=100, random_state=42)
         else:
@@ -265,12 +264,16 @@ def classification():
         le = LabelEncoder()
         y = le.fit_transform(df_clean[target].astype(str))
         X = df_clean[features]
-
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+        class_counts = np.bincount(y)
+        if len(class_counts) < 2 or class_counts.min() < 2:
+            return jsonify({'error': 'Each target class must contain at least 2 complete rows'}), 400
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
         scaler = StandardScaler()
         X_train_s = scaler.fit_transform(X_train)
         X_test_s = scaler.transform(X_test)
 
+        if model_type not in ('logistic', 'random_forest'):
+            return jsonify({'error': 'model must be logistic or random_forest'}), 400
         if model_type == 'logistic':
             model = LogisticRegression(random_state=42, max_iter=1000)
         else:
