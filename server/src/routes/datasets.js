@@ -59,10 +59,12 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       return res.status(400).json({ error: 'File is empty' });
     }
 
-    const schema = Object.keys(rows[0]).map(col => {
+    const originalCols = Object.keys(rows[0]);
+    const safeCols = normalizeColumnNames(originalCols);
+    const schema = originalCols.map((col, index) => {
       const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
       const nums = vals.map(Number).filter(n => !isNaN(n));
-      return { name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text', sample: vals.slice(0, 3) };
+      return { name: safeCols[index], original_name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text', sample: vals.slice(0, 3) };
     });
 
     const datasetName = req.body.name || path.basename(originalname, ext);
@@ -82,8 +84,8 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
 
       // Create per-dataset data table inside the same transaction
       const tableName = `data_${dataset.id}`;
-      const cols = Object.keys(rows[0]);
-      const colDefs = cols.map(c => `"${c.replace(/"/g,'')}" TEXT`).join(', ');
+      const cols = safeCols;
+      const colDefs = cols.map(c => `${quoteIdentifier(c)} TEXT`).join(', ');
       await client.query(`CREATE TABLE IF NOT EXISTS ${tableName} (row_index SERIAL, ${colDefs})`);
 
       // Insert in batches of 500 rows
@@ -91,8 +93,8 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       for (let i = 0; i < rows.length; i += batchSize) {
         const batch = rows.slice(i, i + batchSize);
         const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-        const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-        await client.query(`INSERT INTO ${tableName} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${vals}`, params);
+        const params = batch.flatMap(row => originalCols.map(c => String(row[c] ?? '')));
+        await client.query(`INSERT INTO ${tableName} (${cols.map(quoteIdentifier).join(',')}) VALUES ${vals}`, params);
       }
 
       await client.query('COMMIT');
