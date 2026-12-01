@@ -12,7 +12,7 @@ router.get('/', authenticate, async (req, res) => {
     const result = await pool.query(
       `SELECT j.*, d.name as dataset_name, u.name as creator_name FROM jobs j
        LEFT JOIN datasets d ON j.dataset_id=d.id LEFT JOIN users u ON j.created_by=u.id
-       ORDER BY j.created_at DESC`
+       WHERE j.created_by=$1 ORDER BY j.created_at DESC`, [req.user.id]
     );
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -22,10 +22,17 @@ router.post('/', authenticate, async (req, res) => {
   try {
     const { name, job_type, type: jobTypeAlias, config = {}, schedule_cron, schedule_description, dataset_id } = req.body;
     const finalJobType = job_type || jobTypeAlias;
-    if (!name || !finalJobType) return res.status(400).json({ error: 'Name and job_type required' });
+    if (typeof name !== 'string' || !name.trim() || !finalJobType) return res.status(400).json({ error: 'Name and job_type required' });
+    if (finalJobType === 'sql_query') return res.status(409).json({ error: 'SQL jobs are disabled until a restricted read-only job runner is available' });
+    if (!['profile', 'clean', 'cleaning', 'export'].includes(finalJobType)) return res.status(400).json({ error: 'Unsupported job type' });
+    if (!dataset_id || !/^[1-9]\\d*$/.test(String(dataset_id))) return res.status(400).json({ error: 'A valid dataset_id is required' });
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return res.status(400).json({ error: 'config must be an object' });
+    const dataset = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [dataset_id]);
+    if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(dataset.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
     const result = await pool.query(
       'INSERT INTO jobs (name, job_type, config, schedule_cron, schedule_description, dataset_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
-      [name, finalJobType, JSON.stringify(config), schedule_cron, schedule_description, dataset_id || null, req.user.id]
+      [name.trim(), finalJobType, JSON.stringify(config), schedule_cron, schedule_description, dataset_id, req.user.id]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -54,9 +61,14 @@ router.delete('/:id', authenticate, async (req, res) => {
 // Run a job immediately — any authenticated user can run any visible job
 router.post('/:id/run', authenticate, async (req, res) => {
   try {
-    const job = await pool.query('SELECT * FROM jobs WHERE id=$1', [req.params.id]);
+    const job = await pool.query('SELECT * FROM jobs WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!job.rows.length) return res.status(404).json({ error: 'Job not found' });
     const j = job.rows[0];
+    if (j.job_type === 'sql_query') return res.status(409).json({ error: 'Legacy SQL jobs are disabled until a restricted read-only job runner is available' });
+    if (!j.dataset_id || !/^[1-9]\\d*$/.test(String(j.dataset_id))) return res.status(400).json({ error: 'Job has an invalid dataset reference' });
+    const ownedDataset = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [j.dataset_id]);
+    if (!ownedDataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(ownedDataset.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
 
     const runRes = await pool.query('INSERT INTO job_runs (job_id, status) VALUES ($1,$2) RETURNING *', [j.id, 'running']);
     const runId = runRes.rows[0].id;
@@ -88,9 +100,6 @@ router.post('/:id/run', authenticate, async (req, res) => {
         const afterRows = await pool.query(`SELECT COUNT(*) as total FROM data_${j.dataset_id}`).catch(() => ({ rows: [{ total: totalBefore }] }));
         const totalAfter = parseInt(afterRows.rows[0].total);
         result = { message: `Cleaning applied: ${ops.join(', ')}`, rowsBefore: totalBefore, rowsAfter: totalAfter, rowsRemoved: totalBefore - totalAfter };
-      } else if (j.job_type === 'sql_query' && j.config?.sql) {
-        const qr = await pool.query(j.config.sql);
-        result = { rows: qr.rowCount, columns: qr.fields?.map(f=>f.name) };
       } else if (j.job_type === 'export' && j.dataset_id) {
         const count = await pool.query(`SELECT COUNT(*) as n FROM data_${j.dataset_id}`).catch(() => ({ rows: [{ n: 0 }] }));
         result = { message: `Export ready`, rows: parseInt(count.rows[0].n), format: j.config?.format || 'csv' };
@@ -103,14 +112,14 @@ router.post('/:id/run', authenticate, async (req, res) => {
       'UPDATE job_runs SET status=$1, finished_at=NOW(), result=$2, error_message=$3 WHERE id=$4',
       [error ? 'failed' : 'success', JSON.stringify(result), error, runId]
     );
-    await pool.query('UPDATE jobs SET last_run=NOW() WHERE id=$1', [j.id]);
+    await pool.query('UPDATE jobs SET last_run=NOW() WHERE id=$1 AND created_by=$2', [j.id, req.user.id]);
     res.json({ run_id: runId, status: error ? 'failed' : 'success', result, error });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 router.get('/:id/runs', authenticate, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM job_runs WHERE job_id=$1 ORDER BY started_at DESC LIMIT 20', [req.params.id]);
+    const result = await pool.query('SELECT jr.* FROM job_runs jr JOIN jobs j ON j.id=jr.job_id WHERE jr.job_id=$1 AND j.created_by=$2 ORDER BY jr.started_at DESC LIMIT 20', [req.params.id, req.user.id]);
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
