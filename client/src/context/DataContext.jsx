@@ -45,6 +45,11 @@ export const DataProvider = ({ children }) => {
     if (String(activeDataset?.id) === String(id)) setActiveDataset(null);
   };
 
+  const clearDatasets = useCallback(() => {
+    setDatasets([]);
+    setActiveDataset(null);
+  }, []);
+
   const selectDataset = async (dataset) => {
     const id = typeof dataset === 'number' ? dataset : dataset?.id;
     if (!id) { setActiveDataset(null); return; }
@@ -58,7 +63,7 @@ export const DataProvider = ({ children }) => {
   };
 
   return (
-    <DataContext.Provider value={{ datasets, activeDataset, selectedDataset: activeDataset, loading, fetchDatasets, uploadDataset, deleteDataset, selectDataset, setActiveDataset }}>
+    <DataContext.Provider value={{ datasets, activeDataset, selectedDataset: activeDataset, loading, fetchDatasets, uploadDataset, deleteDataset, selectDataset, setActiveDataset, clearDatasets }}>
       {children}
     </DataContext.Provider>
   );

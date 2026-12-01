@@ -69,15 +69,28 @@ router.post('/:id/run', authenticate, async (req, res) => {
       const steps = p.steps || [];
       const src = p.source_config || {};
 
-      if (src.dataset_id) {
-        // Verify source dataset ownership
-        const srcCheck = await pool.query(
-          `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-          [src.dataset_id, req.user.id, req.user.role]
-        );
-        if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
+      const MAX_ROWS_PIPELINE = 50000;
 
-        const data = await pool.query(`SELECT * FROM data_${src.dataset_id} LIMIT 10000`);
+      if (src.dataset_id) {
+          // Verify source dataset ownership
+          const srcCheck = await pool.query(
+            `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+            [src.dataset_id, req.user.id, req.user.role]
+          );
+          if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
+
+          // Check total row count before reading — prevent pipeline from silently processing only a sample
+          const countResult = await pool.query(`SELECT COUNT(*) as cnt FROM "data_${src.dataset_id}"`);
+          const totalRows = parseInt(countResult.rows[0].cnt);
+          if (totalRows > MAX_ROWS_PIPELINE) {
+            await pool.query(
+              'UPDATE pipeline_runs SET status=$1, finished_at=NOW(), error_message=$2 WHERE id=$3',
+              ['failed', `Dataset has ${totalRows.toLocaleString()} rows, which exceeds the pipeline limit of ${MAX_ROWS_PIPELINE.toLocaleString()} rows. Apply filters or reduce the dataset size before running the pipeline.`, runId]
+            );
+            return res.status(400).json({ error: `Dataset has ${totalRows.toLocaleString()} rows, which exceeds the pipeline limit of ${MAX_ROWS_PIPELINE.toLocaleString()} rows.` });
+          }
+
+          const data = await pool.query(`SELECT * FROM "data_${src.dataset_id}"`);
         let rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
         snapshots[src.dataset_id] = rows; // save for rollback
         const before = rows.length;

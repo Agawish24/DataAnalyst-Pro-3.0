@@ -309,13 +309,13 @@ router.post('/v1/query', apiKeyAuth, async (req, res) => {
     const { sql, dataset_id } = req.body;
     if (!sql) return apiError(res, 400, 'MISSING_SQL', 'sql field is required');
 
-    const safeSql = validateReadOnlySql(sql);
-    if (!safeSql) return apiError(res, 403, 'READ_ONLY_VIOLATION', 'Query rejected — only SELECT queries allowed');
+    const safeResult = validateReadOnlySql(sql);
+    if (!safeResult.ok) return apiError(res, 403, 'READ_ONLY_VIOLATION', safeResult.error || 'Query rejected — only SELECT queries allowed');
 
     // Replace generic "dataset" table reference with actual table
     const resolvedSql = dataset_id
-      ? safeSql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${parseInt(dataset_id)}`)
-      : safeSql;
+      ? safeResult.sql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${parseInt(dataset_id)}`)
+      : safeResult.sql;
 
     const result = await pool.query(resolvedSql);
     const rows = result.rows;

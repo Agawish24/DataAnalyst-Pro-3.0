@@ -125,6 +125,7 @@ const navGroups = [
 
 export default function Layout({ children }) {
   const { user, logout } = useAuth();
+  const { clearDatasets } = useData();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -137,7 +138,7 @@ export default function Layout({ children }) {
 
   const toggleGroup = (label) => setCollapsedGroups(prev => ({ ...prev, [label]: !prev[label] }));
 
-  const handleLogout = () => { logout(); navigate('/login'); };
+  const handleLogout = () => { clearDatasets(); logout(); navigate('/login'); };
 
   const visibleGroups = navGroups.filter(g => !g.adminOnly || user?.role === 'admin');
 

@@ -105,7 +105,19 @@ const evaluateRule = async (rule, datasetId) => {
   const { threshold_value, agg_fn = 'AVG' } = rule;
   if (!metric_col || !operator || threshold_value === undefined || threshold_value === null) return null;
 
-  const col = `"${metric_col}"`;
+  // Validate metric_col against dataset schema to prevent SQL injection
+  const dsCheck = await pool.query(
+    `SELECT schema FROM datasets WHERE id=$1`,
+    [datasetId]
+  );
+  if (!dsCheck.rows.length) return null;
+  const schema = dsCheck.rows[0].schema;
+  const validCols = Array.isArray(schema)
+    ? schema.map(c => c.name)
+    : Object.keys(schema || {});
+  if (!validCols.includes(metric_col)) return null;
+
+  const col = `"${metric_col.replace(/"/g, '""')}"`;
   const query = `SELECT ${agg_fn}(${col}::numeric) as val FROM data_${datasetId}`;
 
   const agg = await pool.query(query).catch(() => null);

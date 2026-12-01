@@ -46,7 +46,7 @@ const buildAggExpr = (func, field) => {
 };
 
 // ── Core pivot computation using SQL GROUP BY (scalable) ─────────────────
-const runCompute = async (datasetId, body, res) => {
+const runCompute = async (datasetId, body, res, userId, userRole) => {
   let client;
   try {
     const {
@@ -67,7 +67,7 @@ const runCompute = async (datasetId, body, res) => {
     // Validate column names against schema
     const dsResult = await pool.query(
       `SELECT schema, row_count FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-      [datasetId, req.user.id, req.user.role]
+      [datasetId, userId, userRole]
     );
     if (!dsResult.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const schema = dsResult.rows[0].schema;
@@ -211,11 +211,11 @@ const runCompute = async (datasetId, body, res) => {
 router.post('/compute', authenticate, async (req, res) => {
   const dsId = req.body.datasetId || req.body.dataset_id;
   if (!dsId) return res.status(400).json({ error: 'datasetId required in body' });
-  return runCompute(dsId, req.body, res);
+  return runCompute(dsId, req.body, res, req.user.id, req.user.role);
 });
 
 router.post('/:datasetId/compute', authenticate, async (req, res) => {
-  return runCompute(req.params.datasetId, req.body, res);
+  return runCompute(req.params.datasetId, req.body, res, req.user.id, req.user.role);
 });
 
 router.post('/save', authenticate, async (req, res) => {

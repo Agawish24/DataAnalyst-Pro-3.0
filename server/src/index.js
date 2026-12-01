@@ -183,12 +183,12 @@ app.post('/api/alerts', authenticate, async (req, res) => {
 
     // Validate condition_sql if provided
     const condition = condition_sql || 'TRUE';
-    const safeCondition = validateReadOnlySql(condition);
-    if (!safeCondition) return res.status(403).json({ error: 'condition_sql must be a SELECT-only read-only expression' });
+    const safeResult = validateReadOnlySql(condition);
+    if (!safeResult.ok) return res.status(403).json({ error: safeResult.error || 'condition_sql must be a SELECT-only read-only expression' });
 
     const r = await pool.query(
       'INSERT INTO alerts (name, dataset_id, condition_sql, threshold_value, comparison_operator, notification_channel, notification_config, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
-      [name, dataset_id, safeCondition, threshold_value || null, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
+      [name, dataset_id, safeResult.sql, threshold_value || null, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
     );
     res.status(201).json(r.rows[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -297,6 +297,22 @@ if (process.env.NODE_ENV === 'production') {
   app.get('*', (req, res) => res.sendFile(path.join(__dirname, '../../client/dist/index.html')));
 }
 
+// Client-side error forwarding endpoint — must be BEFORE notFound middleware
+app.post('/api/client-errors', express.json({ limit: '50kb' }), (req, res) => {
+  const { message, stack, route, timestamp, userAgent, service = 'dataanalyst-pro-frontend' } = req.body || {};
+  reportErrorToHermes(
+    new Error(message || 'Frontend error'),
+    {
+      service,
+      environment: process.env.NODE_ENV || 'production',
+      route: route || 'unknown',
+      method: 'CLIENT',
+      statusCode: 0,
+    }
+  );
+  res.json({ status: 'received' });
+});
+
 app.use(notFound);
 app.use(errorHandler);
 
@@ -370,22 +386,6 @@ process.on('unhandledRejection', (reason, promise) => {
       statusCode: 500,
     }
   ).catch(() => {}); // Never crash on reporting failure
-});
-
-// Client-side error forwarding endpoint
-app.post('/api/client-errors', express.json({ limit: '50kb' }), (req, res) => {
-  const { message, stack, route, timestamp, userAgent, service = 'dataanalyst-pro-frontend' } = req.body || {};
-  reportErrorToHermes(
-    new Error(message || 'Frontend error'),
-    {
-      service,
-      environment: process.env.NODE_ENV || 'production',
-      route: route || 'unknown',
-      method: 'CLIENT',
-      statusCode: 0,
-    }
-  );
-  res.json({ status: 'received' });
 });
 
 module.exports = app;
