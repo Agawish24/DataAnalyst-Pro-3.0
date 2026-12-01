@@ -447,7 +447,7 @@ router.put('/annotations/:id', authenticate, async (req, res) => {
     if (content) { fields.push(`content=$${idx.length + 1}`); vals.push(content); idx.push(content); }
     if (status) { fields.push(`status=$${idx.length + 1}`); vals.push(status); idx.push(status); }
     fields.push('updated_at=NOW()');
-    const updated = await pool.query(`UPDATE lineage_annotations la SET ${fields.join(',')} WHERE la.id=$1 AND EXISTS (SELECT 1 FROM datasets d WHERE d.id=la.dataset_id AND (${idx.length + 1}='admin' OR d.uploaded_by=${idx.length + 2})) RETURNING la.id`, [req.params.id, ...vals, req.user.role, req.user.id]);
+    const updated = await pool.query(`UPDATE lineage_annotations la SET ${fields.join(',')} WHERE la.id=$1 AND EXISTS (SELECT 1 FROM datasets d WHERE d.id=la.dataset_id AND ($${idx.length + 1}='admin' OR d.uploaded_by=$${idx.length + 2})) RETURNING la.id`, [req.params.id, ...vals, req.user.role, req.user.id]);
     if (!updated.rows.length) return res.status(404).json({ error: 'Annotation not found' });
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
