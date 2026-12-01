@@ -29,19 +29,29 @@ router.post('/:datasetId/snapshot', authenticate, requireDatasetOwner('datasetId
     const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
-    // Get next version number
-    const vRes = await pool.query('SELECT COALESCE(MAX(version_number),0)+1 as next FROM dataset_versions WHERE dataset_id=$1', [dsId]);
-    const vNum = vRes.rows[0].next;
-    const snapshotTable = `snapshot_${dsId}_v${vNum}`;
-
-    // Copy current data to snapshot table
-    await pool.query(`CREATE TABLE IF NOT EXISTS ${snapshotTable} AS SELECT * FROM data_${dsId}`);
-
-    const result = await pool.query(
-      'INSERT INTO dataset_versions (dataset_id, version_number, snapshot_table, change_summary, row_count, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-      [dsId, vNum, snapshotTable, summary || `Version ${vNum}`, ds.rows[0].row_count, req.user.id]
-    );
-    res.status(201).json(result.rows[0]);
+    // Serialize version allocation per dataset to prevent duplicate version numbers.
+    const client = await pool.connect();
+    let createdVersion;
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM datasets WHERE id=$1 FOR UPDATE', [dsId]);
+      const vRes = await client.query('SELECT COALESCE(MAX(version_number),0)+1 AS next FROM dataset_versions WHERE dataset_id=$1', [dsId]);
+      const vNum = Number(vRes.rows[0].next);
+      const snapshotTable = `snapshot_${dsId}_v${vNum}`;
+      await client.query(`CREATE TABLE ${snapshotTable} AS SELECT * FROM data_${dsId}`);
+      const result = await client.query(
+        'INSERT INTO dataset_versions (dataset_id, version_number, snapshot_table, change_summary, row_count, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+        [dsId, vNum, snapshotTable, summary || `Version ${vNum}`, ds.rows[0].row_count, req.user.id]
+      );
+      createdVersion = result.rows[0];
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    res.status(201).json(createdVersion);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
