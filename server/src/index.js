@@ -279,6 +279,18 @@ app.use(errorHandler);
 
 async function ensureMissingTables() {
   try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL, role TEXT DEFAULT 'analyst',
+      bio TEXT DEFAULT '', avatar_color TEXT DEFAULT '#6366f1',
+      email_verified BOOLEAN DEFAULT false, verification_token TEXT,
+      created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS audit_logs (
+      id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
+      action TEXT NOT NULL, resource_type TEXT, resource_id TEXT,
+      details JSONB DEFAULT '{}', ip_address TEXT, created_at TIMESTAMP DEFAULT NOW()
+    )`);
     await pool.query(`CREATE TABLE IF NOT EXISTS benchmark_runs (
       id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
       dataset_id INTEGER, target_col TEXT, task_type TEXT,
@@ -294,9 +306,9 @@ async function ensureMissingTables() {
       last_validated_at TIMESTAMP, last_score INTEGER,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     )`);
-    console.log('[startup] AI & Science tables verified/created');
+    console.log('[startup] Core tables verified/created');
   } catch (e) {
-    console.warn('[startup] Table migration warning:', e.message);
+    console.warn('[startup] Table creation warning:', e.message);
   }
 }
 
