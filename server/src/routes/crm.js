@@ -2,13 +2,30 @@ const express = require('express');
 const axios = require('axios');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { encrypt, decrypt, isEnabled } = require('../utils/encryption');
 
 const router = express.Router();
 const HUB = 'https://api.hubapi.com';
 
 const getCreds = async (userId, provider) => {
   const r = await pool.query('SELECT credentials FROM crm_connections WHERE user_id=$1 AND service=$2', [userId, provider]);
-  return r.rows[0]?.credentials || null;
+  if (!r.rows[0]) return null;
+  const raw = r.rows[0]?.credentials || null;
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (isEnabled() && parsed._encrypted) {
+      const decrypted = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k === '_encrypted') continue;
+        decrypted[k] = typeof v === 'string' ? decrypt(v) : v;
+      }
+      return decrypted;
+    }
+    return parsed;
+  } catch {
+    return raw;
+  }
 };
 
 const hubHeaders = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
@@ -65,9 +82,11 @@ router.post('/hubspot/connect', authenticate, async (req, res) => {
     const { token } = req.body;
     if (!token) return res.status(400).json({ error: 'Private App token required' });
     const r = await axios.get(`${HUB}/crm/v3/objects/contacts?limit=1`, { headers: hubHeaders(token), timeout: 8000 });
+    const credsObj = { token };
+    const credentialsToStore = isEnabled() ? { _encrypted: true, token: encrypt(token) } : credsObj;
     await pool.query(
       'INSERT INTO crm_connections (user_id, service, credentials, updated_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT (user_id, service) DO UPDATE SET credentials=$3, updated_at=NOW()',
-      [req.user.id, 'hubspot', JSON.stringify({ token })]
+      [req.user.id, 'hubspot', JSON.stringify(credentialsToStore)]
     );
     res.json({ ok: true, message: 'Connected to HubSpot' });
   } catch (e) {
@@ -213,9 +232,11 @@ router.post('/salesforce/connect', authenticate, async (req, res) => {
     );
 
     const { access_token, instance_url } = r.data;
+    const credsObj = { accessToken: access_token, instanceUrl: instance_url, username };
+    const credentialsToStore = isEnabled() ? { _encrypted: true, accessToken: encrypt(access_token), instanceUrl: encrypt(instance_url), username } : credsObj;
     await pool.query(
       'INSERT INTO crm_connections (user_id, service, credentials, updated_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT (user_id, service) DO UPDATE SET credentials=$3, updated_at=NOW()',
-      [req.user.id, 'salesforce', JSON.stringify({ accessToken: access_token, instanceUrl: instance_url, username })]
+      [req.user.id, 'salesforce', JSON.stringify(credentialsToStore)]
     );
     res.json({ ok: true, instanceUrl: instance_url, username });
   } catch (e) {
@@ -285,11 +306,15 @@ router.post('/zoho/connect', authenticate, async (req, res) => {
 
     // Verify by hitting Contacts
     await axios.get(`${dc}/crm/v3/Contacts?fields=Full_Name&per_page=1`, {
-      headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }, timeout: 8000,
+      headers: { Authorization: `Bearer ${accessToken}` }, timeout: 8000,
     });
+    const zohoCredsObj = { clientId, clientSecret, refreshToken, accessToken, dataCenterUrl: dc };
+    const credentialsToStore = isEnabled()
+      ? { _encrypted: true, clientId: encrypt(clientId), clientSecret: encrypt(clientSecret), refreshToken: encrypt(refreshToken), accessToken: encrypt(accessToken), dataCenterUrl: dc }
+      : zohoCredsObj;
     await pool.query(
       'INSERT INTO crm_connections (user_id, service, credentials, updated_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT (user_id, service) DO UPDATE SET credentials=$3, updated_at=NOW()',
-      [req.user.id, 'zoho', JSON.stringify({ clientId, clientSecret, refreshToken, accessToken, dataCenterUrl: dc })]
+      [req.user.id, 'zoho', JSON.stringify(credentialsToStore)]
     );
     res.json({ ok: true, message: 'Connected to Zoho CRM' });
   } catch (e) {

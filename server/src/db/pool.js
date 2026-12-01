@@ -10,6 +10,13 @@ const pool = new Pool({
   connectionTimeoutMillis: 2000,
 });
 
+// Apply statement_timeout to every connection to prevent runaway queries
+pool.on('connect', (client) => {
+  client.query("SET statement_timeout = '10s'").catch((e) => {
+    console.error('Failed to set statement_timeout:', e.message);
+  });
+});
+
 pool.on('error', (err) => {
   console.error('Unexpected error on idle client', err);
 });

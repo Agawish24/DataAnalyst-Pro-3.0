@@ -2,6 +2,7 @@ const express = require('express');
 const https = require('https');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { encrypt, decrypt, isEnabled } = require('../utils/encryption');
 
 const router = express.Router();
 
@@ -73,25 +74,35 @@ async function getValidToken(userId) {
   if (!r.rows.length) return null;
   const row = r.rows[0];
 
+  let accessToken = row.access_token;
+  let refreshToken = row.refresh_token;
+  if (isEnabled()) {
+    accessToken = decrypt(row.access_token) || row.access_token;
+    refreshToken = decrypt(row.refresh_token) || row.refresh_token;
+  }
+
   // Refresh if expired or within 5 min of expiry
   if (row.expires_at && Date.now() > row.expires_at - 300_000) {
     const res = await httpsPost('https://accounts.zoho.com/oauth/v2/token', {
       grant_type: 'refresh_token',
       client_id: CLIENT_ID,
       client_secret: CLIENT_SECRET,
-      refresh_token: row.refresh_token,
+      refresh_token: refreshToken,
     });
     if (res.body.access_token) {
       const expiresAt = Date.now() + (res.body.expires_in || 3600) * 1000;
+      const newAccessObj = isEnabled()
+        ? { _encrypted: true, access_token: encrypt(res.body.access_token), refresh_token: row.refresh_token, api_domain: row.api_domain, scope: row.scope }
+        : { access_token: res.body.access_token, refresh_token: refreshToken, api_domain: row.api_domain, scope: row.scope };
       await pool.query(
         'UPDATE zoho_tokens SET access_token=$1, expires_at=$2, updated_at=NOW() WHERE user_id=$3',
-        [res.body.access_token, expiresAt, userId]
+        [newAccessObj.access_token, expiresAt, userId]
       );
       return { ...row, access_token: res.body.access_token, api_domain: row.api_domain };
     }
     return null;
   }
-  return row;
+  return { ...row, access_token: accessToken, refresh_token: refreshToken };
 }
 
 async function zohoGet(userId, path) {
@@ -158,12 +169,16 @@ router.get('/callback', async (req, res) => {
     }
 
     const expiresAt = Date.now() + (t.expires_in || 3600) * 1000;
+    const zohoCredsObj = { access_token: t.access_token, refresh_token: t.refresh_token, api_domain: t.api_domain || 'https://www.zohoapis.com', scope: t.scope || SCOPES };
+    const credentialsToStore = isEnabled()
+      ? { _encrypted: true, access_token: encrypt(t.access_token), refresh_token: encrypt(t.refresh_token), api_domain: t.api_domain || 'https://www.zohoapis.com', scope: t.scope || SCOPES }
+      : zohoCredsObj;
     await pool.query(`
       INSERT INTO zoho_tokens (user_id, access_token, refresh_token, api_domain, expires_at, scope)
       VALUES ($1,$2,$3,$4,$5,$6)
       ON CONFLICT (user_id) DO UPDATE SET
         access_token=$2, refresh_token=$3, api_domain=$4, expires_at=$5, scope=$6, updated_at=NOW()
-    `, [userId, t.access_token, t.refresh_token, t.api_domain || 'https://www.zohoapis.com', expiresAt, t.scope || SCOPES]);
+    `, [userId, credentialsToStore.access_token, credentialsToStore.refresh_token, credentialsToStore.api_domain, expiresAt, credentialsToStore.scope]);
 
     res.redirect('/zoho?connected=1');
   } catch (e) {
