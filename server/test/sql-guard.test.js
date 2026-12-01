@@ -53,6 +53,9 @@ test('rejects privileged PostgreSQL functions even inside SELECT', () => {
     "SELECT pg_ls_dir('/')",
     "SELECT set_config('statement_timeout', '0', false)",
     "SELECT pg_advisory_lock(1)",
+    "SELECT pg_sleep(60)",
+    "SELECT pg_advisory_xact_lock(1)",
+    "SELECT pg_terminate_backend(pg_backend_pid())",
   ]) assert.equal(validateReadOnlySql(sql).ok, false, sql);
 });
 
