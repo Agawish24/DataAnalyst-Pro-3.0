@@ -1,9 +1,17 @@
 #!/bin/bash
 set -e
 
-# Load environment variables from .env if present
+# Load environment variables from .env if present (don't override existing env vars)
 if [ -f "$(dirname "$0")/.env" ]; then
-  export $(grep -v '^#' "$(dirname "$0")/.env" | xargs)
+  while IFS='=' read -r key value; do
+    # Skip comments and empty lines
+    [[ "$key" =~ ^# ]] && continue
+    [[ -z "$key" ]] && continue
+    # Only set if not already set in environment
+    if [ -z "${!key:-}" ]; then
+      export "$key=$value"
+    fi
+  done < "$(dirname "$0")/.env"
 fi
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
