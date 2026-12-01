@@ -111,16 +111,19 @@ const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
       ? absDev[Math.floor(absDev.length / 2)]
       : (absDev[absDev.length / 2 - 1] + absDev[absDev.length / 2]) / 2;
     center = median;
-    scale = madMedian === 0 ? 1 : madMedian * 1.4826; // consistency constant for normal distribution
+    // Zero MAD means all values are identical — no outliers possible
+    scale = madMedian === 0 ? null : madMedian * 1.4826; // consistency constant for normal distribution
   } else {
     const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
     const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
     center = mean;
-    scale = std === 0 ? 1 : std;
+    scale = std === 0 ? null : std;
   }
   return rows.filter(row => {
     const v = parseFloat(row[column]);
     if (isNaN(v)) return true;
+    // When scale is null (zero variance), no value can be an outlier
+    if (scale === null) return true;
     return Math.abs(v - center) <= threshold * scale;
   });
 };
@@ -131,13 +134,16 @@ const convertType = (rows, column, targetType) => {
     const val = row[column];
     let converted = val;
     if (targetType === 'numeric') {
-      // Strip leading currency symbols, whitespace, commas — but preserve internal structure
+      // Strip leading currency symbols, whitespace, commas — but validate complete number
       const cleaned = String(val).replace(/^[\s$€£¥₹₽]+/, '').replace(/,/g, '').trim();
-      const n = parseFloat(cleaned);
+      // Only accept if the entire cleaned string is a valid number (no trailing garbage)
+      const isValidNumber = /^[+-]?(\d+\.?\d*|\.\d+)$/.test(cleaned);
+      const n = isValidNumber ? parseFloat(cleaned) : NaN;
       converted = isNaN(n) || cleaned === '' ? null : n;
     } else if (targetType === 'integer') {
       const cleaned = String(val).replace(/^[\s$€£¥₹₽]+/, '').replace(/,/g, '').trim();
-      const n = parseInt(cleaned, 10);
+      const isValidInt = /^[+-]?\d+$/.test(cleaned);
+      const n = isValidInt ? parseInt(cleaned, 10) : NaN;
       converted = isNaN(n) || cleaned === '' ? null : n;
     } else if (targetType === 'text') {
       converted = val === null || val === undefined ? '' : String(val);

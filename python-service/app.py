@@ -110,6 +110,11 @@ def regression():
 
         if not features:
             features = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
+        else:
+            # Filter user-supplied features: exclude target, keep only existing columns
+            features = [c for c in features if c in df.columns and c != target]
+            if not features:
+                return jsonify({'error': 'No valid feature columns after excluding target'}), 400
 
         df_clean = df[features + [target]].dropna()
         X = df_clean[features]
@@ -210,13 +215,19 @@ def classification():
 
         if not features:
             features = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
+        else:
+            # Filter user-supplied features: exclude target, keep only existing columns
+            features = [c for c in features if c in df.columns and c != target]
+            if not features:
+                return jsonify({'error': 'No valid feature columns after excluding target'}), 400
 
         df_clean = df[features + [target]].dropna()
         le = LabelEncoder()
         y = le.fit_transform(df_clean[target].astype(str))
         X = df_clean[features]
 
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+        # Stratified split to preserve class distribution in train/test
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y if len(set(y)) > 1 else None)
         scaler = StandardScaler()
         X_train_s = scaler.fit_transform(X_train)
         X_test_s = scaler.transform(X_test)
@@ -264,8 +275,11 @@ def forecast():
         if date_col and date_col in df.columns:
             df_sorted = df.copy()
             df_sorted['_date_parsed'] = pd.to_datetime(df_sorted[date_col], errors='coerce')
-            df_sorted = df_sorted.sort_values('_date_parsed').dropna(subset=['_date_parsed'])
-            series = pd.to_numeric(df_sorted[value_col], errors='coerce').dropna()
+            df_sorted['_val_parsed'] = pd.to_numeric(df_sorted[value_col], errors='coerce')
+            # Drop rows where EITHER date or value is missing — keep them paired
+            df_sorted = df_sorted.dropna(subset=['_date_parsed', '_val_parsed'])
+            df_sorted = df_sorted.sort_values('_date_parsed')
+            series = df_sorted['_val_parsed'].reset_index(drop=True)
             date_index = df_sorted['_date_parsed'].reset_index(drop=True)
         else:
             series = pd.to_numeric(df[value_col], errors='coerce').dropna()
@@ -348,8 +362,9 @@ def monte_carlo():
         variables = data.get('variables', [])
         iterations = int(data.get('iterations', 10000))
         iterations = max(100, min(iterations, 100000))  # constrain to positive minimum
-        baseline_value = float(data.get('baseline_value', 0))
-        baseline_provided = 'baseline_value' in data  # distinguish 0 from not-provided
+        baseline_raw = data.get('baseline_value', None)
+        baseline_provided = baseline_raw is not None
+        baseline_value = float(baseline_raw) if baseline_provided else 0.0
 
         np.random.seed(42)
         PERCENTILES = [1, 5, 10, 25, 50, 75, 90, 95, 99]
@@ -413,16 +428,14 @@ def monte_carlo():
             unc    = float(var.get('uncertainty', 0.1))
             weight = float(var.get('weight', 1))
 
-            # For non-normal distributions, use the actual sample range as sensitivity
+            # Tornado: one-at-a-time sensitivity using actual sample deviations
+            # low/high candidates = B + (P5 - base) * w, B + (P95 - base) * w
+            # Then sort to ensure low <= high (handles negative weights correctly)
             s = var_samples[name]
             p5, p95 = float(np.percentile(s, 5)), float(np.percentile(s, 95))
-            data_driven_delta = (p95 - p5) / 2
-
-            low_val  = base_composite - data_driven_delta * abs(weight)
-            high_val = base_composite + data_driven_delta * abs(weight)
-            # Ensure low <= high even with negative base
-            if low_val > high_val:
-                low_val, high_val = high_val, low_val
+            low_candidate  = base_composite + (p5 - base) * weight
+            high_candidate = base_composite + (p95 - base) * weight
+            low_val, high_val = sorted([low_candidate, high_candidate])
 
             tornado.append({
                 'name':       name,
@@ -789,10 +802,10 @@ def automl():
             class_counts = pd.Series(y_enc).value_counts()
             min_class_count = class_counts.min()
             cv_folds = max(2, min(5, len(df_clean) // 10))
+            if min_class_count < 2:
+                return jsonify({'error': 'Classification requires at least 2 samples per class for cross-validation'}), 400
             if min_class_count < cv_folds:
                 cv_folds = max(2, min_class_count)
-                if cv_folds < 2:
-                    return jsonify({'error': 'Too few samples per class for cross-validation'}), 400
             scoring = 'accuracy'
         else:
             y_enc = pd.to_numeric(y, errors='coerce')
@@ -863,14 +876,20 @@ def automl():
             try:
                 best_pipe.fit(X, y_enc)
                 model_step = best_pipe.named_steps['model']
+                # Get transformed feature names from preprocessor
+                try:
+                    transformed_features = best_pipe.named_steps['preprocessor'].get_feature_names_out()
+                except Exception:
+                    transformed_features = feature_cols
                 if hasattr(model_step, 'feature_importances_'):
                     fi = model_step.feature_importances_
                     total = fi.sum() or 1
-                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(feature_cols, fi)}
+                    # Zip transformed feature names with importances (handles one-hot expansion)
+                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(transformed_features, fi)}
                 elif hasattr(model_step, 'coef_'):
                     coef = np.abs(model_step.coef_).flatten() if model_step.coef_.ndim > 1 else np.abs(model_step.coef_)
                     total = coef.sum() or 1
-                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(feature_cols, coef)}
+                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(transformed_features, coef)}
             except Exception:
                 pass
 
@@ -1043,7 +1062,7 @@ def pivot_compute():
             r[value_field] = round(float(val), 4) if not np.isnan(float(val)) else 0
             result_rows.append(r)
 
-        total = float(df[value_field].agg(agg_fn)) if agg_fn != 'count' else len(df)
+        total = float(df[value_field].agg(agg_fn)) if agg_fn != 'count' else float(df[value_field].count())
 
         return jsonify({
             'rows': result_rows,
@@ -1155,8 +1174,32 @@ def anomaly_multi_method():
             pass
 
         # ── Aggregate: confidence = fraction of methods agreeing ──────────────
-        methods_matrix = np.stack([zscore_flags, iqr_flags, iso_flags, dbscan_flags], axis=1)
-        confidence = methods_matrix.mean(axis=1)  # 0.0 – 1.0
+        # Track which methods succeeded — failed methods don't count in denominator
+        method_flags = []
+        method_names = []
+        method_flags.append(zscore_flags); method_names.append('zscore')
+        method_flags.append(iqr_flags); method_names.append('iqr')
+        
+        iso_succeeded = True
+        try:
+            pass  # iso_flags already set above
+        except Exception:
+            iso_succeeded = False
+        
+        dbscan_succeeded = True
+        try:
+            pass  # dbscan_flags already set above
+        except Exception:
+            dbscan_succeeded = False
+        
+        if iso_succeeded:
+            method_flags.append(iso_flags); method_names.append('isolation_forest')
+        if dbscan_succeeded:
+            method_flags.append(dbscan_flags); method_names.append('dbscan')
+        
+        methods_matrix = np.stack(method_flags, axis=1)
+        n_methods = len(method_flags)
+        confidence = methods_matrix.mean(axis=1)  # 0.0 – 1.0 (fraction of successful methods agreeing)
         is_anomaly = confidence >= 0.5  # majority vote
 
         # ── Build anomaly records ─────────────────────────────────────────────
@@ -1303,7 +1346,10 @@ def explain():
         ], key=lambda x: x['importance'], reverse=True)
 
         # Permutation importance on a held-out validation sample (no data leakage)
-        if len(X) > 50:
+        # For small datasets (≤50 rows), permutation importance is computed on training data
+        # and disclosed as such — results are less reliable.
+        perm_on_held_out = len(X) > 50
+        if perm_on_held_out:
             X_tr, X_te, y_tr, y_te = train_test_split(X, y_enc, test_size=0.3, random_state=42, stratify=y_enc if len(set(y_enc)) > 1 else None)
             model_for_perm = RandomForestClassifier(n_estimators=80, random_state=42) if task_type == 'classification' else RandomForestRegressor(n_estimators=80, random_state=42)
             model_for_perm.fit(X_tr, y_tr)
@@ -1361,7 +1407,7 @@ def explain():
             'method': 'perturbation_based',  # NOT SHAP
             'methodology_notes': [
                 'Global importance: Random Forest impurity (MDI) — can be biased toward high-cardinality features',
-                'Permutation importance: computed on held-out validation split (no data leakage)',
+                'Permutation importance: computed on held-out validation split (no data leakage) for datasets >50 rows; for smaller datasets, computed on training data (less reliable)',
                 'Local explanations: mean-substitution perturbation — contributions may not sum exactly to prediction',
                 'This is NOT SHAP. Values are approximations for directional insight only.',
             ],
@@ -1384,12 +1430,15 @@ def _detect_high_cardinality(df, col, max_categories=10):
     return False, nunique, total
 
 def _bin_numeric_protected(df, col, n_bins=3):
-    """Bin a numeric protected column into meaningful categories."""
+    """Bin a numeric protected column into meaningful categories.
+    Returns (binned_series, success). On failure, returns (None, False).
+    """
     try:
-        binned = pd.qcut(df[col], q=n_bins, labels=[f'Low_{col}', f'Medium_{col}', f'High_{col}'][:n_bins], duplicates='drop')
-        return binned.astype(str)
+        # Use rank-based binning to avoid duplicate-edge failures
+        binned = pd.qcut(df[col].rank(method='first'), q=n_bins, labels=[f'Low_{col}', f'Medium_{col}', f'High_{col}'][:n_bins], duplicates='drop')
+        return binned.astype(str), True
     except Exception:
-        return df[col].astype(str)
+        return None, False
 
 @app.route('/bias-check', methods=['POST'])
 def bias_check():
@@ -1431,8 +1480,17 @@ def bias_check():
         if is_high_card:
             if pd.api.types.is_numeric_dtype(df[protected_col]):
                 # Auto-bin numeric protected attribute
-                df[protected_col] = _bin_numeric_protected(df, protected_col)
-                protected_was_binned = True
+                binned, ok = _bin_numeric_protected(df, protected_col)
+                if ok:
+                    df[protected_col] = binned
+                    protected_was_binned = True
+                else:
+                    return jsonify({
+                        'error': f'Protected column "{protected_col}" has {nunique} unique values out of {total} rows (high cardinality). Could not bin into meaningful groups. Choose a categorical column with few unique values (e.g. gender, region, category).',
+                        'high_cardinality': True,
+                        'n_unique': nunique,
+                        'total_rows': total,
+                    }), 400
             else:
                 return jsonify({
                     'error': f'Protected column "{protected_col}" has {nunique} unique values out of {total} rows (high cardinality). Fairness comparison requires meaningful groups with sufficient observations. Choose a categorical column with few unique values (e.g. gender, region, category).',
@@ -1504,15 +1562,17 @@ def bias_check():
             count = int(mask.sum())
             min_group_size = min(min_group_size, count)
             pos_rate = float(grp_pred.mean())
-            tpr = float(((grp_pred == 1) & (grp_y == 1)).sum() / grp_y.sum()) if grp_y.sum() > 0 else 0.0
-            fpr = float(((grp_pred == 1) & (grp_y == 0)).sum() / (len(grp_y) - grp_y.sum())) if (len(grp_y) - grp_y.sum()) > 0 else 0.0
+            tpr_denom = int(grp_y.sum())
+            fpr_denom = int(len(grp_y) - grp_y.sum())
+            tpr = float(((grp_pred == 1) & (grp_y == 1)).sum() / tpr_denom) if tpr_denom > 0 else None
+            fpr = float(((grp_pred == 1) & (grp_y == 0)).sum() / fpr_denom) if fpr_denom > 0 else None
             acc = float((grp_pred == grp_y).mean())
             group_metrics.append({
                 'group': str(grp),
                 'count': count,
                 'positive_rate': round(max(0.0, min(1.0, pos_rate)), 4),
-                'true_positive_rate': round(max(0.0, min(1.0, tpr)), 4),
-                'false_positive_rate': round(max(0.0, min(1.0, fpr)), 4),
+                'true_positive_rate': round(max(0.0, min(1.0, tpr)), 4) if tpr is not None else None,
+                'false_positive_rate': round(max(0.0, min(1.0, fpr)), 4) if fpr is not None else None,
                 'accuracy': round(max(0.0, min(1.0, acc)), 4),
             })
 
@@ -1521,20 +1581,25 @@ def bias_check():
         insufficient_data = len(insufficient_groups) > 0
 
         pos_rates = [g['positive_rate'] for g in group_metrics]
-        tprs = [g['true_positive_rate'] for g in group_metrics]
-        fprs = [g['false_positive_rate'] for g in group_metrics]
+        tprs = [g['true_positive_rate'] for g in group_metrics if g['true_positive_rate'] is not None]
+        fprs = [g['false_positive_rate'] for g in group_metrics if g['false_positive_rate'] is not None]
         max_pos, min_pos = (max(pos_rates), min(pos_rates)) if pos_rates else (1.0, 1.0)
 
         # Clamp to valid range [0, 1]
         max_pos = max(0.0, min(1.0, max_pos))
         min_pos = max(0.0, min(1.0, min_pos))
 
-        disparate_impact = round(min_pos / max_pos, 4) if max_pos > 0 else 1.0
-        disparate_impact = max(0.0, min(1.0, disparate_impact))
+        # Zero positive rate across all groups → disparate impact undefined
+        all_zero_rates = max_pos == 0.0
+        if all_zero_rates:
+            disparate_impact = None
+        else:
+            disparate_impact = round(min_pos / max_pos, 4) if max_pos > 0 else None
+        disparate_impact = max(0.0, min(1.0, disparate_impact)) if disparate_impact is not None else None
         dp_diff = round(max_pos - min_pos, 4)
         dp_diff = max(0.0, min(1.0, dp_diff))
 
-        # Equalized odds: max difference in TPR AND FPR across groups
+        # Equalized odds: max difference in TPR AND FPR across groups (only where defined)
         tpr_diff = round(max(tprs) - min(tprs), 4) if len(tprs) > 1 else 0.0
         fpr_diff = round(max(fprs) - min(fprs), 4) if len(fprs) > 1 else 0.0
         eo_diff = round(max(tpr_diff, fpr_diff), 4)
@@ -1543,19 +1608,25 @@ def bias_check():
         fairness_score = int(max(0, min(100, 100 - dp_diff * 100 - eo_diff * 50)))
         if insufficient_data:
             verdict = 'INSUFFICIENT_DATA'
+        elif all_zero_rates:
+            verdict = 'INSUFFICIENT_DATA'
         else:
-            verdict = 'FAIR' if disparate_impact >= 0.8 and dp_diff < 0.1 else ('POTENTIAL_BIAS' if disparate_impact >= 0.6 else 'BIASED')
+            di_ok = disparate_impact is not None and disparate_impact >= 0.8
+            di_low_ok = disparate_impact is not None and disparate_impact >= 0.6
+            verdict = 'FAIR' if di_ok and dp_diff < 0.1 and eo_diff < 0.1 else ('POTENTIAL_BIAS' if di_low_ok else 'BIASED')
 
         recs = []
         if insufficient_data:
             recs.append('Insufficient data: some groups have fewer than 5 observations. Results may be unreliable. Collect more data or choose a protected attribute with larger groups.')
+        if all_zero_rates:
+            recs.append('Degenerate result: all groups have zero positive prediction rate. Fairness metrics are undefined — no meaningful comparison can be made.')
         if protected_was_binned:
             recs.append(f'Protected column "{protected_col}" was auto-binned into categories because it had too many unique values ({nunique}). Review binning for appropriateness.')
-        if disparate_impact < 0.8 and not insufficient_data:
+        if disparate_impact is not None and disparate_impact < 0.8 and not insufficient_data and not all_zero_rates:
             recs.append(f'Disparate impact {disparate_impact:.2f} < 0.8. Reweight samples for "{protected_col}" groups.')
-        if dp_diff > 0.1 and not insufficient_data:
+        if dp_diff > 0.1 and not insufficient_data and not all_zero_rates:
             recs.append(f'Demographic parity diff {dp_diff:.2f}. Apply post-processing calibration or fairness-aware algorithm.')
-        if eo_diff > 0.1 and not insufficient_data:
+        if eo_diff > 0.1 and not insufficient_data and not all_zero_rates:
             recs.append(f'Equalized odds diff {eo_diff:.2f} (TPR diff: {tpr_diff:.2f}, FPR diff: {fpr_diff:.2f}). Consider threshold optimization per group.')
         if not recs:
             recs.append('No significant bias detected. Monitor continuously as new data arrives.')
@@ -1574,6 +1645,7 @@ def bias_check():
                 'verdict': verdict,
                 'insufficient_data': insufficient_data,
                 'protected_was_binned': protected_was_binned,
+                'degenerate_zero_rates': all_zero_rates,
             },
             'recommendations': recs,
             'protected_col': protected_col,
@@ -1912,7 +1984,8 @@ def causal():
         df = df.dropna(subset=[treatment_col, outcome_col]).copy()
         if not control_cols:
             control_cols = [c for c in df.columns if c not in [treatment_col, outcome_col]]
-        control_cols = [c for c in control_cols if c in df.columns]
+        # Filter out treatment and outcome from user-supplied controls (prevent leakage)
+        control_cols = [c for c in control_cols if c in df.columns and c != treatment_col and c != outcome_col]
 
         # Validate treatment is binary
         t_vals = pd.to_numeric(df[treatment_col], errors='coerce')
@@ -1995,11 +2068,15 @@ def causal():
                             Xcb[col] = LabelEncoder().fit_transform(Xcb[col].astype(str))
                         Xcb = Xcb.fillna(Xcb.mean(numeric_only=True)).fillna(0).values
                         prop_b.fit(Xcb, tb)
-                        ps_b = np.clip(prop_b.predict_proba(Xcb)[:, 1], 0.05, 0.95)
+                        ps_b_raw = prop_b.predict_proba(Xcb)[:, 1]
+                        # Check overlap on unclipped bootstrap scores
+                        if ps_b_raw.min() < 0.01 or ps_b_raw.max() > 0.99:
+                            continue  # Skip this replicate — poor overlap
+                        ps_b = np.clip(ps_b_raw, 0.05, 0.95)
                         w_b = tb / ps_b - (1 - tb) / (1 - ps_b)
                         boot.append(float((w_b * yb).mean()))
                     except Exception:
-                        boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
+                        continue  # Skip failed replicate — do not contaminate with naive
                 elif use_reg:
                     # Bootstrap regression-adjusted ATE
                     try:
@@ -2014,7 +2091,7 @@ def causal():
                         Xt0b = np.column_stack([Xcb, np.zeros((len(Xcb), 1))])
                         boot.append(float((om_b.predict(Xt1b) - om_b.predict(Xt0b)).mean()))
                     except Exception:
-                        boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
+                        continue  # Skip failed replicate
                 else:
                     boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
 

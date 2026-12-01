@@ -48,7 +48,7 @@ const computeStats = (rows, column) => {
     .filter(([_, c]) => c === maxFreq)
     .map(([v]) => parseFloat(v))
     .sort((a, b) => a - b);
-  const mode = modes.length === 1 ? modes[0] : modes; // null if all unique (maxFreq === 1 and n > 1)
+  const mode = maxFreq === 1 && n > 1 ? null : (modes.length === 1 ? modes[0] : modes);
   const iqr = q3 - q1;
   const outliers = vals.filter(v => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr);
   // Standardized skewness (adjusted Fisher-Pearson)
@@ -215,8 +215,10 @@ const computeCorrelationMatrix = (rows) => {
   if (!rows.length) return { columns: [], matrix: {}, narratives: [] };
   const cols = Object.keys(rows[0]).filter(col => {
     const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
+    // Exclude date-like columns — Pearson correlation is not meaningful for dates
+    if (isDateLike(vals)) return false;
     const nums = vals.map(toNumeric).filter(n => !isNaN(n));
-    // Only include columns that are predominantly numeric — exclude date columns
+    // Only include columns that are predominantly numeric
     return nums.length > rows.length * 0.5;
   });
   const matrix = {};

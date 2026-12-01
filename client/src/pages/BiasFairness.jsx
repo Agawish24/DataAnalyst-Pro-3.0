@@ -43,7 +43,7 @@ export default function BiasFairness() {
         const rows = r.data?.rows || [];
         const vals = rows.map(r => r[target]).filter(v => v != null);
         const unique = [...new Set(vals)];
-        if (unique.length > 2) {
+        if (unique.length >= 2) {
           setPositiveClassOptions(unique);
         }
       }).catch(() => {});
@@ -173,7 +173,7 @@ export default function BiasFairness() {
               <ResponsiveContainer width="100%" height={240}>
                 <BarChart data={result.group_metrics}>
                   <XAxis dataKey="group" tick={{ fill: '#9ca3af', fontSize: 11 }} />
-                  <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={v => `${pct(v / 100)}%`} domain={[0, 1]} />
+                  <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={v => `${pct(v)}%`} domain={[0, 1]} />
                   <Tooltip formatter={v => [`${(clamp01(v) * 100).toFixed(2)}%`]} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
                   <Bar dataKey="positive_rate" name="Positive Rate" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="true_positive_rate" name="True Positive Rate" fill="#6366f1" radius={[4, 4, 0, 0]} />
