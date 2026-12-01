@@ -78,6 +78,7 @@ const validateReadOnlySql = (input) => {
   if (!/^SELECT\b/i.test(normalized)) {
     return { ok: false, error: 'Only SELECT statements are allowed; WITH and other statement types are disabled' };
   }
+  if (/\bINTO\b/i.test(normalized)) return { ok: false, error: 'SELECT INTO is not allowed' };
   if (/\b(?:pg_read_file|pg_read_binary_file|pg_ls_dir|lo_import|lo_export|dblink|pg_notify|pg_advisory_lock|pg_try_advisory_lock|set_config|setval)\s*\(/i.test(normalized)) {
     return { ok: false, error: 'Privileged or side-effecting database functions are not allowed' };
   }
