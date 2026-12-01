@@ -11,7 +11,7 @@ const blocked = new net.BlockList();
 ].forEach(([address, prefix]) => blocked.addSubnet(address, prefix, 'ipv4'));
 
 [
-  ['::', 96], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+  ['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
   ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16],
   ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
 ].forEach(([address, prefix]) => blocked.addSubnet(address, prefix, 'ipv6'));
@@ -33,6 +33,10 @@ const parseWebhookUrl = (value) => {
     : url.hostname).toLowerCase();
   if (url.protocol !== 'https:' || !hostname || url.username || url.password) {
     throw new Error('Webhook URL must use HTTPS and must not contain credentials');
+  }
+  const literalFamily = net.isIP(hostname);
+  if (literalFamily && !isPublicAddress(hostname, literalFamily)) {
+    throw new Error('Webhook URL host is not publicly routable');
   }
   if (hostname === 'localhost' || hostname.endsWith('.localhost') ||
       hostname.endsWith('.local') || hostname.endsWith('.internal') ||
