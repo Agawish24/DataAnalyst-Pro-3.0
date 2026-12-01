@@ -141,6 +141,7 @@ app.use('/api/causal', causalRouter);
 const { authenticate } = require('./middleware/auth');
 const pool = require('./db/pool');
 const crypto = require('crypto');
+const { parseSafeAlertQuery } = require('./utils/alertQuery');
 
 // GET /api/users — list all users (admin team management)
 app.get('/api/users', authenticate, async (req, res) => {
@@ -166,13 +167,25 @@ app.get('/api/alerts', authenticate, async (req, res) => {
 app.post('/api/alerts', authenticate, async (req, res) => {
   try {
     const { name, dataset_id, condition_sql, threshold_value, comparison_operator = '>', notification_channel = 'email', notification_config = {} } = req.body;
-    if (!name || !dataset_id) return res.status(400).json({ error: 'name and dataset_id required' });
+    if (typeof name !== 'string' || !name.trim() || !dataset_id) return res.status(400).json({ error: 'name and dataset_id required' });
+    if (!parseSafeAlertQuery(condition_sql)) return res.status(400).json({ error: 'condition_sql must be a single supported aggregate over dataset' });
+    const threshold = Number(threshold_value);
+    if (!Number.isFinite(threshold) || !['>', '<', '>=', '<=', '='].includes(comparison_operator)) {
+      return res.status(400).json({ error: 'Invalid threshold or comparison operator' });
+    }
+    if (!['email', 'in_app', 'webhook'].includes(notification_channel)) return res.status(400).json({ error: 'Invalid notification channel' });
+    if (!notification_config || typeof notification_config !== 'object' || Array.isArray(notification_config)) {
+      return res.status(400).json({ error: 'notification_config must be an object' });
+    }
+    const dataset = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [dataset_id]);
+    if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(dataset.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
     const r = await pool.query(
       'INSERT INTO alerts (name, dataset_id, condition_sql, threshold_value, comparison_operator, notification_channel, notification_config, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
-      [name, dataset_id, condition_sql || 'TRUE', threshold_value || null, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
+      [name.trim(), dataset_id, condition_sql, threshold, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
     );
     res.status(201).json(r.rows[0]);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { res.status(500).json({ error: 'Unable to create alert' }); }
 });
 
 // DELETE /api/alerts/:id
