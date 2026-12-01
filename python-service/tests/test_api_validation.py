@@ -31,6 +31,12 @@ class AnalyticsApiValidationTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 400)
 
+    def test_monte_carlo_rejects_invalid_iteration_count(self):
+        response = self.client.post('/monte-carlo', json={
+            'variables': [{'name': 'revenue', 'baseValue': 100}], 'iterations': -5
+        })
+        self.assertEqual(response.status_code, 400)
+
     def test_forecast_rejects_unbounded_periods(self):
         rows = [{'value': i} for i in range(10)]
         response = self.client.post('/analytics/forecast', json={
