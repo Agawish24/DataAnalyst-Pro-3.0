@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { requireDatasetOwner } = require('../middleware/datasetAccess');
 
 const router = express.Router();
 
@@ -10,16 +11,18 @@ router.get('/', authenticate, async (req, res) => {
     const result = await pool.query(
       `SELECT v.*, u.name as creator_name, d.name as dataset_name
        FROM dataset_versions v
+       INNER JOIN datasets d ON v.dataset_id = d.id
        LEFT JOIN users u ON v.created_by = u.id
-       LEFT JOIN datasets d ON v.dataset_id = d.id
-       ORDER BY v.created_at DESC LIMIT 50`
+       WHERE ($1 = 'admin' OR d.uploaded_by = $2)
+       ORDER BY v.created_at DESC LIMIT 50`,
+      [req.user.role, req.user.id]
     );
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // Create a snapshot (version) of a dataset
-router.post('/:datasetId/snapshot', authenticate, async (req, res) => {
+router.post('/:datasetId/snapshot', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const { summary } = req.body;
     const dsId = req.params.datasetId;
@@ -43,7 +46,7 @@ router.post('/:datasetId/snapshot', authenticate, async (req, res) => {
 });
 
 // List versions
-router.get('/:datasetId', authenticate, async (req, res) => {
+router.get('/:datasetId', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT v.*, u.name as creator_name FROM dataset_versions v LEFT JOIN users u ON v.created_by=u.id WHERE v.dataset_id=$1 ORDER BY v.version_number DESC`,
@@ -54,7 +57,7 @@ router.get('/:datasetId', authenticate, async (req, res) => {
 });
 
 // Rollback to a version
-router.post('/:datasetId/rollback/:versionId', authenticate, async (req, res) => {
+router.post('/:datasetId/rollback/:versionId', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const version = await pool.query('SELECT * FROM dataset_versions WHERE id=$1 AND dataset_id=$2', [req.params.versionId, req.params.datasetId]);
     if (!version.rows.length) return res.status(404).json({ error: 'Version not found' });
@@ -88,7 +91,7 @@ router.post('/:datasetId/rollback/:versionId', authenticate, async (req, res) =>
 });
 
 // Compare two versions
-router.get('/:datasetId/compare/:v1/:v2', authenticate, async (req, res) => {
+router.get('/:datasetId/compare/:v1/:v2', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const ver1 = await pool.query('SELECT * FROM dataset_versions WHERE version_number=$1 AND dataset_id=$2', [req.params.v1, req.params.datasetId]);
     const ver2 = await pool.query('SELECT * FROM dataset_versions WHERE version_number=$1 AND dataset_id=$2', [req.params.v2, req.params.datasetId]);
