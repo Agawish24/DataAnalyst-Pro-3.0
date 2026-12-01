@@ -80,9 +80,10 @@ router.get('/', authenticate, async (req, res) => {
 router.post('/:datasetId/apply', authenticate, async (req, res) => {
   const datasetId = parseDatasetId(req.params.datasetId);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
-  const client = await pool.connect();
+  let client;
   let transactionOpen = false;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
     transactionOpen = true;
     const access = await getOwnedDataset(req, datasetId, client, true);
@@ -132,7 +133,7 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
     if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
     res.status(500).json({ error: 'Unable to apply cleaning operation' });
   } finally {
-    client.release();
+    if (client) client.release();
   }
 });
 
