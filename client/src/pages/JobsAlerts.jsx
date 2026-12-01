@@ -226,9 +226,9 @@ export default function JobsAlerts() {
               </div>
               <div style={{ marginBottom: 12 }}>
                 <label style={{ color: '#9ca3af', fontSize: 12, display: 'block', marginBottom: 4 }}>Condition SQL</label>
-                <input value={alertForm.condition_sql} onChange={e => setAlertForm(f => ({...f, condition_sql: e.target.value}))} placeholder="SELECT COUNT(*) FROM dataset WHERE sales > 1000"
+                <input value={alertForm.condition_sql} onChange={e => setAlertForm(f => ({...f, condition_sql: e.target.value}))} placeholder="SELECT SUM(sales) FROM dataset"
                   style={{ width: '100%', padding: '9px 14px', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, color: '#f3f4f6', fontSize: 14, fontFamily: 'monospace', boxSizing: 'border-box' }} />
-                <div style={{ color: '#4b5563', fontSize: 11, marginTop: 4 }}>Use "FROM dataset" to reference the selected dataset. Must return a single numeric value.</div>
+                <div style={{ color: '#4b5563', fontSize: 11, marginTop: 4 }}>Use one aggregate only: COUNT(*), SUM(column), AVG(column), MIN(column), or MAX(column), followed by FROM dataset. WHERE clauses and additional SQL are not supported.</div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '120px 120px 1fr', gap: 12, marginBottom: 14 }}>
                 <div>
