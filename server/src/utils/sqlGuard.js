@@ -78,7 +78,7 @@ const validateReadOnlySql = (input) => {
   if (!/^SELECT\b/i.test(normalized)) {
     return { ok: false, error: 'Only SELECT statements are allowed; WITH and other statement types are disabled' };
   }
-  const tableRefs = [...normalized.matchAll(/\b(?:FROM|JOIN)\s+?/gi)];
+  const tableRefs = [...masked.matchAll(/\b(?:FROM|JOIN)\s+?/gi)];
   const invalidTableReference = tableRefs.some((match) => {
     let position = match.index + match[0].length;
     while (/\s/.test(input[position] || '')) position++;
