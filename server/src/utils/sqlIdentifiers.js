@@ -39,7 +39,7 @@ const quoteIdentifier = (identifier) => {
 };
 
 const quotePgIdentifier = (identifier) => {
-  if (typeof identifier !== 'string' || !identifier || identifier.includes('\\0') || Buffer.byteLength(identifier, 'utf8') > 63) {
+  if (typeof identifier !== 'string' || !identifier || identifier.includes(String.fromCharCode(0)) || Buffer.byteLength(identifier, 'utf8') > 63) {
     throw new TypeError('Invalid PostgreSQL identifier');
   }
   return '"' + identifier.replace(/"/g, '""') + '"';
