@@ -6,7 +6,6 @@ import toast from 'react-hot-toast';
 
 const JOB_TYPES = [
   { id: 'profile', label: 'Auto-Profile Dataset' },
-  { id: 'sql_query', label: 'Run SQL Query' },
   { id: 'clean', label: 'Apply Cleaning' },
 ];
 
@@ -43,6 +42,7 @@ export default function JobsAlerts() {
 
   const createJob = async () => {
     if (!jobForm.name.trim()) return toast.error('Name required');
+    if (!jobForm.dataset_id) return toast.error('Select a dataset first');
     try { await api.post('/jobs', jobForm); toast.success('Job created'); setShowJobForm(false); setJobForm({ name: '', job_type: 'profile', schedule_description: '', schedule_cron: '', dataset_id: '', config: {} }); loadJobs(); }
     catch { toast.error('Failed to create'); }
   };
