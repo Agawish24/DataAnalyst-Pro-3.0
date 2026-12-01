@@ -144,6 +144,7 @@ const crypto = require('crypto');
 
 // GET /api/users — list all users (admin team management)
 app.get('/api/users', authenticate, async (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
   try {
     const r = await pool.query('SELECT id, name, email, role, created_at FROM users ORDER BY created_at DESC');
     res.json(r.rows);
@@ -219,6 +220,7 @@ app.delete('/api/api-keys/:id', authenticate, async (req, res) => {
 
 // GET /api/cache/stats — query result cache statistics
 app.get('/api/cache/stats', authenticate, async (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
   try {
     const r = await pool.query('SELECT COUNT(*) as total_entries, SUM(hits) as total_hits FROM cache_entries').catch(() => ({ rows: [{ total_entries: 0, total_hits: 0 }] }));
     const stats = r.rows[0];
