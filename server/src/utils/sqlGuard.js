@@ -1,0 +1,105 @@
+const maskSqlLiterals = (sql) => {
+  let masked = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (ch === '-' && next === '-') {
+      return { ok: false, error: 'SQL comments are not allowed' };
+    }
+    if (ch === '/' && next === '*') {
+      return { ok: false, error: 'SQL comments are not allowed' };
+    }
+
+    if (ch === "'") {
+      masked += ' ';
+      i++;
+      let closed = false;
+      while (i < sql.length) {
+        if (sql[i] === "'" && sql[i + 1] === "'") { masked += '  '; i += 2; continue; }
+        if (sql[i] === "'") { masked += ' '; i++; closed = true; break; }
+        masked += sql[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (!closed) return { ok: false, error: 'Unterminated SQL string literal' };
+      continue;
+    }
+
+    if (ch === '"') {
+      masked += ' ';
+      i++;
+      let closed = false;
+      while (i < sql.length) {
+        if (sql[i] === '"' && sql[i + 1] === '"') { masked += '  '; i += 2; continue; }
+        if (sql[i] === '"') { masked += ' '; i++; closed = true; break; }
+        masked += sql[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (!closed) return { ok: false, error: 'Unterminated quoted identifier' };
+      continue;
+    }
+
+    if (ch === '$') {
+      const match = sql.slice(i).match(/^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/);
+      if (match) {
+        const delimiter = match[0];
+        const end = sql.indexOf(delimiter, i + delimiter.length);
+        if (end < 0) return { ok: false, error: 'Unterminated dollar-quoted string' };
+        const literal = sql.slice(i, end + delimiter.length);
+        masked += literal.replace(/[^\n]/g, ' ');
+        i = end + delimiter.length;
+        continue;
+      }
+    }
+
+    masked += ch;
+    i++;
+  }
+  return { ok: true, masked };
+};
+
+const validateReadOnlySql = (input) => {
+  if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'SQL is required' };
+  if (input.length > 10000) return { ok: false, error: 'SQL exceeds the 10000 character limit' };
+  if (input.includes('\0')) return { ok: false, error: 'SQL contains a null byte' };
+
+  const scanned = maskSqlLiterals(input);
+  if (!scanned.ok) return scanned;
+  const masked = scanned.masked;
+  const semicolons = [];
+  for (let i = 0; i < masked.length; i++) if (masked[i] === ';') semicolons.push(i);
+  if (semicolons.length > 1 || (semicolons.length === 1 && masked.slice(semicolons[0] + 1).trim())) {
+    return { ok: false, error: 'Only one SQL statement is allowed' };
+  }
+
+  const sql = semicolons.length ? input.slice(0, semicolons[0]).trim() : input.trim();
+  const normalized = (semicolons.length ? masked.slice(0, semicolons[0]) : masked).trim();
+  if (!/^SELECT\b/i.test(normalized)) {
+    return { ok: false, error: 'Only SELECT statements are allowed; WITH and other statement types are disabled' };
+  }
+  if (/\bINTO\b/i.test(normalized)) return { ok: false, error: 'SELECT INTO is not allowed' };
+  if (/\bFOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b/i.test(normalized)) {
+    return { ok: false, error: 'Row-locking SELECT clauses are not allowed' };
+  }
+  return { ok: true, sql };
+};
+
+const replaceDatasetAlias = (sql, datasetId) => {
+  const scanned = maskSqlLiterals(sql);
+  if (!scanned.ok) throw new Error(scanned.error);
+  const pattern = /\b(FROM|JOIN)(\s+)dataset\b/gi;
+  const replacements = [];
+  let match;
+  while ((match = pattern.exec(scanned.masked)) !== null) {
+    const datasetStart = match.index + match[0].length - 'dataset'.length;
+    replacements.push({ start: datasetStart, end: datasetStart + 'dataset'.length });
+  }
+  let output = sql;
+  for (const item of replacements.reverse()) {
+    output = output.slice(0, item.start) + `data_${datasetId}` + output.slice(item.end);
+  }
+  return output;
+};
+
+module.exports = { validateReadOnlySql, replaceDatasetAlias };
