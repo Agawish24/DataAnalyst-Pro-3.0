@@ -43,7 +43,9 @@ router.post('/', authenticate, async (req, res) => {
 router.get('/:id', authenticate, async (req, res) => {
   try {
     const result = await pool.query('SELECT r.*, u.name as creator_name FROM recipes r LEFT JOIN users u ON r.created_by=u.id WHERE r.id=$1', [req.params.id]);
-    if (!result.rows.length) return res.status(404).json({ error: 'Not found' });
+    if (!result.rows.length || (!result.rows[0].is_public && String(result.rows[0].created_by) !== String(req.user.id))) {
+      return res.status(404).json({ error: 'Not found' });
+    }
     res.json(result.rows[0]);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
