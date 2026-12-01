@@ -38,4 +38,4 @@ const quoteIdentifier = (identifier) => {
   return `"${identifier}"`;
 };
 
-module.exports = { normalizeColumnNames, quoteIdentifier };
+const quotePgIdentifier = (identifier) => {\n  if (typeof identifier !== 'string' || !identifier || identifier.includes('\\0') || Buffer.byteLength(identifier, 'utf8') > 63) {\n    throw new TypeError('Invalid PostgreSQL identifier');\n  }\n  return `\"${identifier.replace(/\"/g, '\"\"')}\"`;\n};\n\nmodule.exports = { normalizeColumnNames, quoteIdentifier, quotePgIdentifier };
