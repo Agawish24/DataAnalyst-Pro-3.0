@@ -1,5 +1,6 @@
 const express = require('express');
 const pool = require('../db/pool');
+const { quotePgIdentifier } = require('../utils/sqlIdentifiers');
 const { authenticate } = require('../middleware/auth');
 const {
   removeDuplicates, fillMissingValues, dropMissingRows, normalizeColumn,
@@ -9,24 +10,55 @@ const {
 
 const router = express.Router();
 
-const getTableRows = async (datasetId) => {
-  const data = await pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index LIMIT 10000`);
+const parseDatasetId = (value) => {
+  const id = Number.parseInt(value, 10);
+  return Number.isSafeInteger(id) && id > 0 && String(id) === String(value).trim() ? id : null;
+};
+
+const getOwnedDataset = async (req, datasetId, queryable = pool, lock = false) => {
+  const result = await queryable.query(
+    `SELECT id, uploaded_by FROM datasets WHERE id=$1 ${lock ? 'FOR UPDATE' : ''}`,
+    [datasetId]
+  );
+  if (!result.rows.length) return { status: 404, error: 'Dataset not found' };
+  if (req.user.role !== 'admin' && String(result.rows[0].uploaded_by) !== String(req.user.id)) {
+    return { status: 403, error: 'Forbidden' };
+  }
+  return { dataset: result.rows[0] };
+};
+
+const getTableRows = async (datasetId, queryable = pool) => {
+  const data = await queryable.query(`SELECT * FROM "data_${datasetId}" ORDER BY row_index LIMIT 10000`);
   return data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
 };
 
-const saveCleanedRows = async (datasetId, rows) => {
-  const tableName = `data_${datasetId}`;
-  if (!rows.length) return;
-  const cols = Object.keys(rows[0]);
-  await pool.query(`TRUNCATE ${tableName}`);
-  const batchSize = 500;
-  for (let i = 0; i < rows.length; i += batchSize) {
-    const batch = rows.slice(i, i + batchSize);
-    const valStr = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-    const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-    await pool.query(`INSERT INTO ${tableName} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${valStr}`, params);
+const saveCleanedRows = async (client, datasetId, rows) => {
+  const tableName = `"data_${datasetId}"`;
+  let cols;
+  if (rows.length) {
+    cols = Object.keys(rows[0]);
+  } else {
+    const result = await client.query(
+      "SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name <> 'row_index' ORDER BY ordinal_position",
+      [`data_${datasetId}`]
+    );
+    cols = result.rows.map(row => row.column_name);
   }
-  await pool.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, datasetId]);
+
+  await client.query(`TRUNCATE TABLE ${tableName}`);
+  if (rows.length && cols.length) {
+    const batchSize = Math.max(1, Math.floor(60000 / cols.length));
+    for (let i = 0; i < rows.length; i += batchSize) {
+      const batch = rows.slice(i, i + batchSize);
+      const valStr = batch.map((row, bi) => `(${cols.map((_, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
+      const params = batch.flatMap(row => cols.map(col => row[col] == null ? null : String(row[col])));
+      await client.query(
+        `INSERT INTO ${tableName} (${cols.map(quotePgIdentifier).join(',')}) VALUES ${valStr}`,
+        params
+      );
+    }
+  }
+  await client.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, datasetId]);
 };
 
 // List cleaning jobs for the current user
@@ -46,13 +78,27 @@ router.get('/', authenticate, async (req, res) => {
 
 // Apply a cleaning operation
 router.post('/:datasetId/apply', authenticate, async (req, res) => {
+  const datasetId = parseDatasetId(req.params.datasetId);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+  const client = await pool.connect();
+  let transactionOpen = false;
   try {
-    const { datasetId } = req.params;
-    const { operation, parameters = {} } = req.body;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
-    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    await client.query('BEGIN');
+    transactionOpen = true;
+    const access = await getOwnedDataset(req, datasetId, client, true);
+    if (access.error) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(access.status).json({ error: access.error });
+    }
 
-    let rows = await getTableRows(datasetId);
+    const { operation, parameters = {} } = req.body || {};
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(400).json({ error: 'parameters must be an object' });
+    }
+    let rows = await getTableRows(datasetId, client);
     const before = rows.length;
 
     switch (operation) {
@@ -68,17 +114,25 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
       case 'label_encode': rows = labelEncode(rows, parameters.column); break;
       case 'clean_text': rows = cleanText(rows, parameters.column, { lowercase: parameters.lowercase !== false, removePunctuation: parameters.removePunctuation !== false }); break;
       case 'validate_constraint': rows = validateConstraint(rows, parameters.column, parameters.operator || '>=', parameters.value, parameters.action || 'remove'); break;
-      default: return res.status(400).json({ error: 'Unknown operation' });
+      default:
+        await client.query('ROLLBACK');
+        transactionOpen = false;
+        return res.status(400).json({ error: 'Unknown operation' });
     }
 
-    await saveCleanedRows(datasetId, rows);
-    await pool.query(
+    await saveCleanedRows(client, datasetId, rows);
+    await client.query(
       'INSERT INTO data_cleaning_jobs (dataset_id, operation, parameters, rows_before, rows_after, status, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)',
       [datasetId, operation, JSON.stringify(parameters), before, rows.length, 'success', req.user.id]
     );
+    await client.query('COMMIT');
+    transactionOpen = false;
     res.json({ message: 'Cleaning applied', before, after: rows.length, removed: before - rows.length, preview: rows.slice(0, 5) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
+    res.status(500).json({ error: 'Unable to apply cleaning operation' });
+  } finally {
+    client.release();
   }
 });
 
