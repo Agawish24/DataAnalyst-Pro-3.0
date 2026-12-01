@@ -12,13 +12,18 @@ const authenticate = async (req, res, next) => {
       const result = await pool.query(
         `SELECT ak.*, u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role
          FROM api_keys ak JOIN users u ON ak.user_id=u.id
-         WHERE ak.key_hash=$1 AND ak.is_active=true`,
+         WHERE ak.key_hash=$1 AND ak.is_active=true AND (ak.expires_at IS NULL OR ak.expires_at > NOW())`,
         [crypto.createHash('sha256').update(apiKey).digest('hex')]
       );
       if (!result.rows.length) {
         return res.status(401).json({ error: 'Invalid or expired API key' });
       }
       const row = result.rows[0];
+      const scopes = Array.isArray(row.scopes) ? row.scopes : [];
+      const requiredScope = ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? 'read' : 'write';
+      if (!scopes.includes(requiredScope)) {
+        return res.status(403).json({ error: `API key requires the ${requiredScope} scope for this operation` });
+      }
       req.user = {
         id: row.user_id,
         name: row.user_name,
