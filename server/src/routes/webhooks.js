@@ -20,7 +20,7 @@ const router = express.Router();
 const isPublicIPv4 = (address) => {
   const octets = address.split('.').map(Number);
   if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b, d] = octets;
+  const [a, b, third, fourth] = octets;
   return !(
     a === 0 || a === 10 || a === 127 || a >= 224 ||
     (a === 169 && b === 254) ||
@@ -29,7 +29,7 @@ const isPublicIPv4 = (address) => {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 192 && b === 0) ||
     (a === 198 && (b === 18 || b === 19 || b === 51)) ||
-    (a === 203 && b === 0 && d === 113)
+    (a === 203 && b === 0 && third === 113)
   );
 };
 
@@ -73,8 +73,9 @@ const dispatchWebhook = async (webhook, payload, timeout) => {
   });
   const headers = webhook.headers && typeof webhook.headers === 'object' && !Array.isArray(webhook.headers)
     ? { ...webhook.headers } : {};
-  delete headers.host;
-  delete headers.Host;
+  for (const key of Object.keys(headers)) {
+    if (['host', 'content-length', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) delete headers[key];
+  }
   return axios({
     method,
     url: target.toString(),
