@@ -201,7 +201,7 @@ app.delete('/api/alerts/:id', authenticate, async (req, res) => {
 app.get('/api/api-keys', authenticate, async (req, res) => {
   try {
     const r = await pool.query(
-      'SELECT id, name, key_prefix, permissions, is_active, last_used_at, request_count, expires_at, created_at FROM api_keys WHERE user_id=$1 ORDER BY created_at DESC',
+      'SELECT id, name, key_prefix, scopes, is_active, last_used, request_count, expires_at, created_at FROM api_keys WHERE user_id=$1 ORDER BY created_at DESC',
       [req.user.id]
     );
     res.json(r.rows);
@@ -211,14 +211,25 @@ app.get('/api/api-keys', authenticate, async (req, res) => {
 // POST /api/api-keys — create an API key
 app.post('/api/api-keys', authenticate, async (req, res) => {
   try {
-    const { name, permissions = ['read'], expires_at } = req.body;
-    if (!name) return res.status(400).json({ error: 'name required' });
+    const { name, scopes = ['read'], permissions, expires_at } = req.body;
+    const requestedScopes = permissions || scopes;
+    if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'name required' });
+    if (!Array.isArray(requestedScopes) || requestedScopes.length === 0 ||
+        requestedScopes.some(scope => !['read', 'write'].includes(scope)) ||
+        new Set(requestedScopes).size !== requestedScopes.length) {
+      return res.status(400).json({ error: 'scopes must be a unique non-empty array containing read and/or write' });
+    }
+    let expiry = null;
+    if (expires_at) {
+      expiry = new Date(expires_at);
+      if (!Number.isFinite(expiry.getTime()) || expiry <= new Date()) return res.status(400).json({ error: 'expires_at must be a future date' });
+    }
     const rawKey = `das_${crypto.randomBytes(24).toString('hex')}`;
     const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
     const keyPrefix = rawKey.substring(0, 12);
     const r = await pool.query(
-      'INSERT INTO api_keys (name, key_hash, key_prefix, user_id, permissions, expires_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, key_prefix, permissions, is_active, created_at',
-      [name, keyHash, keyPrefix, req.user.id, JSON.stringify(permissions), expires_at || null]
+      'INSERT INTO api_keys (name, key_hash, key_prefix, user_id, scopes, expires_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, key_prefix, scopes, is_active, created_at, expires_at',
+      [name.trim(), keyHash, keyPrefix, req.user.id, requestedScopes, expiry]
     );
     res.status(201).json({ ...r.rows[0], key: rawKey, message: 'Store this key — it will not be shown again' });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -348,6 +359,20 @@ async function ensureMissingTables() {
       ADD COLUMN IF NOT EXISTS payload_template TEXT,
       ADD COLUMN IF NOT EXISTS min_interval_minutes NUMERIC,
       ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT false`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS api_keys (
+      id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, key_hash TEXT NOT NULL, key_prefix TEXT NOT NULL,
+      scopes TEXT[] DEFAULT '{}', last_used TIMESTAMP,
+      request_count INTEGER DEFAULT 0, rows_returned BIGINT DEFAULT 0,
+      rate_limit_per_hour INTEGER DEFAULT 1000, expires_at TIMESTAMP,
+      is_active BOOLEAN DEFAULT true, created_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query(`ALTER TABLE api_keys
+      ADD COLUMN IF NOT EXISTS scopes TEXT[] DEFAULT '{}',
+      ADD COLUMN IF NOT EXISTS last_used TIMESTAMP,
+      ADD COLUMN IF NOT EXISTS rows_returned BIGINT DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER DEFAULT 1000,
+      ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP`);
     await pool.query('CREATE INDEX IF NOT EXISTS idx_webhooks_created_by ON webhooks(created_by)');
     await pool.query(`CREATE TABLE IF NOT EXISTS alert_history (
       id SERIAL PRIMARY KEY, alert_id INTEGER, status TEXT DEFAULT 'sent',
