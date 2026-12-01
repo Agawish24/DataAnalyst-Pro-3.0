@@ -300,7 +300,7 @@ router.get('/v1/datasets/:id/data', apiKeyAuth, async (req, res) => {
   }
 });
 
-const { validateReadOnlySql } = require('../utils/sqlGuard');
+const { validateReadOnlySql, replaceDatasetAlias } = require('../utils/sqlGuard');
 
 // POST /v1/query  — SQL query with strict read-only guard + RBAC
 router.post('/v1/query', apiKeyAuth, async (req, res) => {
@@ -312,9 +312,9 @@ router.post('/v1/query', apiKeyAuth, async (req, res) => {
     const safeResult = validateReadOnlySql(sql);
     if (!safeResult.ok) return apiError(res, 403, 'READ_ONLY_VIOLATION', safeResult.error || 'Query rejected — only SELECT queries allowed');
 
-    // Replace generic "dataset" table reference with actual table
+    // Replace generic "dataset" table reference with actual table (handles both FROM and JOIN)
     const resolvedSql = dataset_id
-      ? safeResult.sql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${parseInt(dataset_id)}`)
+      ? replaceDatasetAlias(safeResult.sql, dataset_id)
       : safeResult.sql;
 
     // Enforce dataset ownership — API key's user must own the dataset

@@ -49,10 +49,11 @@ export const DataProvider = ({ children }) => {
   };
 
   const clearDatasets = useCallback(() => {
-    requestGenRef.current += 1;
-    setDatasets([]);
-    setActiveDataset(null);
-  }, []);
+      requestGenRef.current += 1;
+      fetchingRef.current = false; // reset fetch lock so the next user's fetch can proceed
+      setDatasets([]);
+      setActiveDataset(null);
+    }, []);
 
   const selectDataset = async (dataset) => {
     const id = typeof dataset === 'number' ? dataset : dataset?.id;
