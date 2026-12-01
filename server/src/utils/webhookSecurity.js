@@ -71,4 +71,36 @@ const resolvePublicWebhookTarget = async (value) => {
   return { url: url.toString(), agent };
 };
 
-module.exports = { isPublicAddress, parseWebhookUrl, resolvePublicWebhookTarget };
+const fetchPublicHttps = async (axios, initialUrl, options = {}) => {
+  let currentUrl = initialUrl;
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    const target = await resolvePublicWebhookTarget(currentUrl);
+    let response;
+    try {
+      response = await axios.get(target.url, {
+        ...options,
+        httpsAgent: target.agent,
+        maxRedirects: 0,
+        proxy: false,
+        validateStatus: () => true,
+      });
+    } finally {
+      target.agent.destroy();
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers?.location;
+      if (!location) throw new Error('External URL returned a redirect without a location');
+      if (redirects === 3) throw new Error('External URL exceeded the redirect limit');
+      currentUrl = new URL(location, target.url).toString();
+      continue;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`External URL returned HTTP ${response.status}`);
+    }
+    return response;
+  }
+  throw new Error('External URL exceeded the redirect limit');
+};
+
+module.exports = { isPublicAddress, parseWebhookUrl, resolvePublicWebhookTarget, fetchPublicHttps };
