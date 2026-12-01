@@ -52,14 +52,14 @@ const setRateLimitHeaders = (res, rl) => {
 
 // ── API key authentication middleware ────────────────────────────────────────
 const apiKeyAuth = async (req, res, next) => {
-  const key = req.headers['x-api-key'] || req.query.api_key;
-  if (!key) return apiError(res, 401, 'MISSING_API_KEY', 'API key required', 'Pass X-Api-Key header or ?api_key= query param');
+  const key = req.headers['x-api-key'];
+  if (!key) return apiError(res, 401, 'MISSING_API_KEY', 'API key required', 'Pass the X-Api-Key header');
   if (!key.startsWith('dap_')) return apiError(res, 401, 'INVALID_KEY_FORMAT', 'API key format invalid', 'Keys begin with dap_');
   try {
     const result = await pool.query(
       `SELECT ak.*, u.id as user_id, u.name as user_name, u.role as user_role
        FROM api_keys ak JOIN users u ON ak.user_id=u.id
-       WHERE ak.key_hash=$1 AND ak.is_active=true`,
+       WHERE ak.key_hash=$1 AND ak.is_active=true AND (ak.expires_at IS NULL OR ak.expires_at > NOW())`,
       [crypto.createHash('sha256').update(key).digest('hex')]
     );
     if (!result.rows.length) return apiError(res, 401, 'INVALID_OR_EXPIRED_KEY', 'Invalid or expired API key', 'Generate a new key at /external-api');
@@ -78,7 +78,7 @@ const apiKeyAuth = async (req, res, next) => {
     pool.query('UPDATE api_keys SET last_used=NOW(), request_count=request_count+1 WHERE id=$1', [apiKey.id]).catch(() => {});
     next();
   } catch (err) {
-    return apiError(res, 500, 'INTERNAL_ERROR', 'Authentication check failed', err.message);
+    return apiError(res, 500, 'INTERNAL_ERROR', 'Authentication check failed');
   }
 };
 
@@ -128,8 +128,9 @@ const groqChat = (messages) => new Promise((resolve, reject) => {
 router.get('/keys', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, name, key_prefix, is_active, scopes,
-              last_used, request_count, created_at
+      `SELECT id, name, key_prefix, is_active, scopes AS permissions,
+              last_used AS last_used_at, request_count, rows_returned,
+              rate_limit_per_hour, expires_at, created_at
        FROM api_keys WHERE user_id=$1 ORDER BY created_at DESC`,
       [req.user.id]
     );
@@ -139,26 +140,46 @@ router.get('/keys', authenticate, async (req, res) => {
 
 router.post('/keys', authenticate, async (req, res) => {
   try {
-    const { name, role = 'analyst', permissions, expires_days, rate_limit_per_hour = 1000 } = req.body;
-    if (!name) return res.status(400).json({ error: 'Key name required' });
-
-    // Derive permissions from role if not explicitly set
-    const resolvedPerms = permissions || ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS.analyst;
+    const { name, role = req.user.role, permissions, expires_days, rate_limit_per_hour = 1000 } = req.body;
+    if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Key name required' });
+    const creatorScopes = ROLE_PERMISSIONS[req.user.role] || ROLE_PERMISSIONS.viewer;
+    const roleScopes = ROLE_PERMISSIONS[role];
+    if (!roleScopes || (role === 'admin' && req.user.role !== 'admin')) {
+      return res.status(403).json({ error: 'You cannot create a key with a higher role than your account' });
+    }
+    const scopesArr = permissions === undefined ? roleScopes : permissions;
+    if (!Array.isArray(scopesArr) || scopesArr.length === 0 ||
+        scopesArr.some(scope => !roleScopes.includes(scope) || !creatorScopes.includes(scope)) ||
+        new Set(scopesArr).size !== scopesArr.length) {
+      return res.status(400).json({ error: 'Requested permissions exceed the selected role or your account permissions' });
+    }
+    const rateLimit = Number(rate_limit_per_hour);
+    if (!Number.isInteger(rateLimit) || rateLimit < 1 || rateLimit > 100000) {
+      return res.status(400).json({ error: 'rate_limit_per_hour must be an integer between 1 and 100000' });
+    }
+    let expiresAt = null;
+    if (expires_days !== undefined && expires_days !== null && expires_days !== '') {
+      const days = Number(expires_days);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) return res.status(400).json({ error: 'expires_days must be between 1 and 3650' });
+      expiresAt = new Date(Date.now() + days * 86400000);
+    }
 
     const rawKey = `dap_${crypto.randomBytes(24).toString('hex')}`;
     const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
     const keyPrefix = rawKey.slice(0, 12) + '...';
-    const expiresAt = expires_days ? new Date(Date.now() + expires_days * 86400000) : null;
-
-    // scopes is text[] in PostgreSQL — pass JS array directly (pg driver handles it)
-    const scopesArr = Array.isArray(resolvedPerms) ? resolvedPerms : Object.keys(resolvedPerms);
     const result = await pool.query(
-      `INSERT INTO api_keys (name, key_hash, key_prefix, user_id, scopes)
-       VALUES ($1,$2,$3,$4,$5)
-       RETURNING id, name, key_prefix, is_active, scopes, created_at`,
-      [name, keyHash, keyPrefix, req.user.id, scopesArr]
+      `INSERT INTO api_keys (name, key_hash, key_prefix, user_id, scopes, expires_at, rate_limit_per_hour)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       RETURNING id, name, key_prefix, is_active, scopes, expires_at, rate_limit_per_hour, created_at`,
+      [name.trim(), keyHash, keyPrefix, req.user.id, scopesArr, expiresAt, rateLimit]
     );
-    res.status(201).json({ ...result.rows[0], raw_key: rawKey, warning: 'Store this key securely — it will NOT be shown again.' });
+    res.status(201).json({
+      ...result.rows[0],
+      role,
+      permissions: result.rows[0].scopes,
+      raw_key: rawKey,
+      warning: 'Store this key securely — it will NOT be shown again.',
+    });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
