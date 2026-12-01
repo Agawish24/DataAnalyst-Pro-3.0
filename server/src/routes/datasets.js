@@ -282,7 +282,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     );
     const dataset = result.rows[0];
     const tableName = `data_${dataset.id}`;
-    const colDefs = safeCols.map((c, i) => `"${c}" ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
+    const colDefs = safeCols.map((c, i) => `${quoteIdentifier(c)} ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
     await pool.query(`CREATE TABLE IF NOT EXISTS "${tableName}" (row_index SERIAL, ${colDefs})`);
 
     const batchSize = 200;
@@ -293,7 +293,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
         const v = row[c];
         return schema[ci].type === 'numeric' ? (isNaN(Number(v)) ? null : Number(v)) : (v ?? null);
       }));
-      await pool.query(`INSERT INTO "${tableName}" (${safeCols.map(c => `"${c}"`).join(',')}) VALUES ${valPH}`, flat);
+      await pool.query(`INSERT INTO "${tableName}" (${safeCols.map(quoteIdentifier).join(',')}) VALUES ${valPH}`, flat);
     }
 
     res.status(201).json({ ...dataset, rowCount: rows.length, columns: cols.length, preview: rows.slice(0, 5) });
