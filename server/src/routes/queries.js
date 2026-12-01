@@ -153,8 +153,14 @@ router.get('/tables/:datasetId', authenticate, async (req, res) => {
     if (!Number.isFinite(datasetId) || datasetId <= 0) {
       return res.status(400).json({ error: 'Invalid dataset ID' });
     }
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
-    if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
+    if (!Number.isSafeInteger(datasetId) || String(datasetId) !== String(req.params.datasetId)) {
+      return res.status(400).json({ error: 'Invalid dataset ID' });
+    }
+    const ds = await pool.query(
+      'SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const cols = await pool.query(
       `SELECT column_name, data_type FROM information_schema.columns
        WHERE table_name=$1 AND column_name != 'row_index'
