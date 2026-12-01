@@ -314,7 +314,7 @@ router.get('/:id/history', authenticate, async (req, res) => {
     let r;
     try {
       r = await pool.query(
-        `SELECT id, triggered_value, status, response_code, narrative, metadata, triggered_at
+        `SELECT h.id, h.triggered_value, h.status, h.response_code, h.narrative, h.metadata, h.triggered_at
          FROM alert_history h JOIN webhooks w ON w.id=h.webhook_id
          WHERE h.webhook_id=$1 AND w.created_by=$2 ORDER BY h.triggered_at DESC LIMIT 50`,
         [req.params.id, req.user.id]
