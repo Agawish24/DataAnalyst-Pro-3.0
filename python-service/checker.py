@@ -6,6 +6,7 @@ Each error: { type, line, language, message, fix }
 """
 
 import re
+import ast
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -348,6 +349,17 @@ def _count_paren_depth(s):
 
 
 def check_python(code):
+    # Python's own parser is the source of truth for syntax errors. The
+    # heuristic checks below supplement it; they must never replace parsing.
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        line = max(1, exc.lineno or 1)
+        message = (exc.msg or 'Invalid Python syntax').strip()
+        return [_err(line, 'python',
+                     f'Line {line}: Python syntax error: {message}',
+                     'Review the indicated line and surrounding indentation, delimiters, and operators')]
+
     errors = []
     raw_lines = _lines(code)
 
