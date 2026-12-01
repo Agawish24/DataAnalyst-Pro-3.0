@@ -23,7 +23,7 @@ logger = logging.getLogger('python-analytics')
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024
 _allowed_origins = [origin.strip() for origin in _os.environ.get('PYTHON_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
-_is_production = any(_os.environ.get(name, '').lower() == 'production' for name in ('FLASK_ENV', 'APP_ENV', 'NODE_ENV'))
+_is_production = any(_os.environ.get(name, '').lower() == 'production' for name in ('FLASK_ENV', 'APP_ENV', 'NODE_ENV', 'ENVIRONMENT', 'RAILWAY_ENVIRONMENT'))
 if _is_production and not _allowed_origins:
     raise RuntimeError('PYTHON_ALLOWED_ORIGINS must be configured in production')
 CORS(app, origins=_allowed_origins or ['http://localhost:5173', 'http://localhost:3000'])
