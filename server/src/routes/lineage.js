@@ -56,9 +56,12 @@ const classifySensitivity = (colName, colType, maskType) => {
 
 // ── registerNode / registerEdge helpers ──────────────────────────────────────
 const registerNode = async (type, nodeId, name, metadata = {}, datasetId = null) => {
-  const existing = await pool.query('SELECT id FROM lineage_nodes WHERE node_type=$1 AND node_id=$2', [type, nodeId]);
+  const existing = await pool.query('SELECT id, dataset_id FROM lineage_nodes WHERE node_type=$1 AND node_id=$2', [type, nodeId]);
   if (existing.rows.length) {
     if (datasetId !== null) {
+      if (existing.rows[0].dataset_id !== null && String(existing.rows[0].dataset_id) !== String(datasetId)) {
+        throw new Error('Lineage node is already associated with another dataset');
+      }
       await pool.query('UPDATE lineage_nodes SET dataset_id=COALESCE(dataset_id,$1) WHERE id=$2', [datasetId, existing.rows[0].id]);
     }
     return existing.rows[0].id;
@@ -77,7 +80,7 @@ const registerEdge = async (sourceId, targetId, edgeType, metadata = {}) => {
 router.get('/nodes', authenticate, async (req, res) => {
   try {
     const nodes = await pool.query(`SELECT ln.* FROM lineage_nodes ln LEFT JOIN datasets d ON d.id=ln.dataset_id WHERE $1='admin' OR d.uploaded_by=$2 ORDER BY ln.created_at`, [req.user.role, req.user.id]);
-    const edges = await pool.query(`SELECT le.* FROM lineage_edges le JOIN lineage_nodes sn ON sn.node_id=le.source_node JOIN lineage_nodes tn ON tn.node_id=le.target_node LEFT JOIN datasets ds ON ds.id=sn.dataset_id WHERE $1='admin' OR ds.uploaded_by=$2`, [req.user.role, req.user.id]);
+    const edges = await pool.query(`SELECT le.* FROM lineage_edges le JOIN lineage_nodes sn ON sn.node_id=le.source_node JOIN lineage_nodes tn ON tn.node_id=le.target_node JOIN datasets ds ON ds.id=sn.dataset_id JOIN datasets td ON td.id=tn.dataset_id WHERE $1='admin' OR (ds.uploaded_by=$2 AND td.uploaded_by=$2)`, [req.user.role, req.user.id]);
     res.json({ nodes: nodes.rows, edges: edges.rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
