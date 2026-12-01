@@ -11,15 +11,27 @@ const computeStats = (rows, col) => {
   const n = vals.length;
   const mean = vals.reduce((s, v) => s + v, 0) / n;
   const variance = vals.reduce((s, v) => s + (v - mean) ** 2, 0) / n;
+  const populationStandardDeviation = Math.sqrt(variance);
   const q1 = vals[Math.floor(n * 0.25)];
   const median = vals[Math.floor(n * 0.5)];
   const q3 = vals[Math.floor(n * 0.75)];
   const iqr = q3 - q1;
   const outliers = vals.filter(v => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr);
   const trend = vals.slice(-20).reduce((acc, v, i, arr) => i === 0 ? 0 : acc + (v - arr[i - 1]), 0);
+  // Sample variance (n-1 denominator) and sample standard deviation
+  const sampleVariance = n > 1 ? vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (n - 1) : null;
+  const sampleStandardDeviation = sampleVariance !== null ? Math.sqrt(sampleVariance) : null;
   return {
     count: n, mean: parseFloat(mean.toFixed(2)), median,
-    min: vals[0], max: vals[n - 1], std: parseFloat(Math.sqrt(variance).toFixed(2)),
+    min: vals[0], max: vals[n - 1],
+    // Population variance/std (divides by n) — descriptive statistics for the full dataset
+    populationVariance: parseFloat(variance.toFixed(2)),
+    populationStandardDeviation: parseFloat(populationStandardDeviation.toFixed(2)),
+    // Sample variance/std (divides by n-1) — inferential statistics
+    sampleVariance: sampleVariance !== null ? parseFloat(sampleVariance.toFixed(2)) : null,
+    sampleStandardDeviation: sampleStandardDeviation !== null ? parseFloat(sampleStandardDeviation.toFixed(2)) : null,
+    // Legacy aliases (population) for backward compatibility
+    std: parseFloat(Math.sqrt(variance).toFixed(2)),
     q1, q3, outlierCount: outliers.length,
     trend: trend > 0 ? 'increasing' : trend < 0 ? 'decreasing' : 'stable',
     trendMagnitude: parseFloat(Math.abs(trend / n).toFixed(2)),

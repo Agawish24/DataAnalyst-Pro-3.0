@@ -9,16 +9,25 @@ const authenticate = async (req, res, next) => {
   try {
     const apiKey = req.headers['x-api-key'];
     if (apiKey && apiKey.startsWith('das_')) {
+      // Fetch the stored key hash first, then compare using timing-safe equality
+      // to prevent timing attacks on the API key comparison
       const result = await pool.query(
         `SELECT ak.*, u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role
          FROM api_keys ak JOIN users u ON ak.user_id=u.id
-         WHERE ak.key_hash=$1 AND ak.is_active=true`,
-        [crypto.createHash('sha256').update(apiKey).digest('hex')]
+         WHERE ak.is_active=true`
       );
-      if (!result.rows.length) {
+      const incomingHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+      let matchedRow = null;
+      for (const row of result.rows) {
+        if (crypto.timingSafeEqual(Buffer.from(incomingHash, 'hex'), Buffer.from(row.key_hash, 'hex'))) {
+          matchedRow = row;
+          break;
+        }
+      }
+      if (!matchedRow) {
         return res.status(401).json({ error: 'Invalid or expired API key' });
       }
-      const row = result.rows[0];
+      const row = matchedRow;
       req.user = {
         id: row.user_id,
         name: row.user_name,

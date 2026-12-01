@@ -1541,7 +1541,9 @@ def bias_check():
                 pos_class_str = positive_class
             else:
                 class_counts = y_raw.value_counts()
-                pos_class_str = class_counts.idxmax()
+                # Default to minority class (least frequent) as the positive class,
+                # since fairness analysis typically focuses on the underrepresented group
+                pos_class_str = class_counts.idxmin()
 
             le_y = LabelEncoder()
             y_enc = le_y.fit_transform(y_raw)

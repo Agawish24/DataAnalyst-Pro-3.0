@@ -57,6 +57,11 @@ const computeStats = (rows, column) => {
     const m3 = vals.reduce((a, b) => a + ((b - mean) / std) ** 3, 0) / n;
     skewness = (Math.sqrt(n * (n - 1)) / (n - 2)) * m3;
   }
+  const populationVariance = variance;
+  const populationStandardDeviation = std;
+  // Sample variance (n-1 denominator) and sample standard deviation
+  const sampleVariance = n > 1 ? vals.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1) : null;
+  const sampleStandardDeviation = sampleVariance !== null ? Math.sqrt(sampleVariance) : null;
   return {
     count: n,
     mean: +mean.toFixed(4),
@@ -65,6 +70,13 @@ const computeStats = (rows, column) => {
     min: sorted[0],
     max: sorted[n - 1],
     range: sorted[n - 1] - sorted[0],
+    // Population variance/std (divides by n) — descriptive statistics for the full dataset
+    populationVariance: +populationVariance.toFixed(4),
+    populationStandardDeviation: +populationStandardDeviation.toFixed(4),
+    // Sample variance/std (divides by n-1) — inferential statistics for estimating population params
+    sampleVariance: sampleVariance !== null ? +sampleVariance.toFixed(4) : null,
+    sampleStandardDeviation: sampleStandardDeviation !== null ? +sampleStandardDeviation.toFixed(4) : null,
+    // Legacy aliases (population) for backward compatibility
     variance: +variance.toFixed(4),
     std: +std.toFixed(4),
     q1: +q1.toFixed(4),
