@@ -1343,6 +1343,22 @@ def explain():
 
 
 # ── Bias & Fairness Checks ────────────────────────────────────────────────────
+def _detect_high_cardinality(df, col, max_categories=10):
+    """Detect if a column has too many unique values to be a meaningful protected attribute."""
+    nunique = df[col].nunique()
+    total = len(df)
+    if nunique > max_categories and nunique / total > 0.5:
+        return True, nunique, total
+    return False, nunique, total
+
+def _bin_numeric_protected(df, col, n_bins=3):
+    """Bin a numeric protected column into meaningful categories."""
+    try:
+        binned = pd.qcut(df[col], q=n_bins, labels=[f'Low_{col}', f'Medium_{col}', f'High_{col}'][:n_bins], duplicates='drop')
+        return binned.astype(str)
+    except Exception:
+        return df[col].astype(str)
+
 @app.route('/bias-check', methods=['POST'])
 def bias_check():
     try:
@@ -1351,7 +1367,7 @@ def bias_check():
         target_col = body.get('target_col', '')
         protected_col = body.get('protected_col', '')
         feature_cols = body.get('feature_cols', [])
-        positive_class = body.get('positive_class', '')  # Optional: specify which class is "positive"
+        positive_class = body.get('positive_class', '')  # Required for multiclass targets
 
         df = pd.DataFrame(rows)
         ok, err = validate_df(df, min_rows=20, context='bias_check')
@@ -1361,14 +1377,42 @@ def bias_check():
             return jsonify({'error': f'Target column "{target_col}" not found'}), 400
         if protected_col not in df.columns:
             return jsonify({'error': f'Protected column "{protected_col}" not found'}), 400
+        if target_col == protected_col:
+            return jsonify({'error': 'Target and protected column must differ'}), 400
 
-        # Enforce binary classification
+        # Validate target is binary
         y_raw = df[target_col].astype(str)
         unique_classes = y_raw.unique()
         if len(unique_classes) != 2:
-            return jsonify({'error': 'Bias check requires a binary target column (exactly 2 unique values)'}), 400
+            if not positive_class or positive_class not in unique_classes:
+                return jsonify({
+                    'error': f'Target column "{target_col}" has {len(unique_classes)} unique values ({list(unique_classes)}). Bias check requires a binary target. Specify positive_class to binarize, or choose a binary target column.'
+                }), 400
+            # Binarize: positive_class → 1, everything else → 0
+            y_binary_raw = (y_raw == positive_class).astype(int)
+        else:
+            y_binary_raw = None  # Will encode below
+
+        # Detect high-cardinality numeric protected attribute
+        is_high_card, nunique, total = _detect_high_cardinality(df, protected_col)
+        protected_was_binned = False
+        if is_high_card:
+            if pd.api.types.is_numeric_dtype(df[protected_col]):
+                # Auto-bin numeric protected attribute
+                df[protected_col] = _bin_numeric_protected(df, protected_col)
+                protected_was_binned = True
+            else:
+                return jsonify({
+                    'error': f'Protected column "{protected_col}" has {nunique} unique values out of {total} rows (high cardinality). Fairness comparison requires meaningful groups with sufficient observations. Choose a categorical column with few unique values (e.g. gender, region, category).',
+                    'high_cardinality': True,
+                    'n_unique': nunique,
+                    'total_rows': total,
+                }), 400
 
         df = df.dropna(subset=[target_col, protected_col]).copy()
+        if len(df) < 20:
+            return jsonify({'error': 'Need at least 20 valid rows after filtering missing values'}), 400
+
         if not feature_cols:
             feature_cols = [c for c in df.columns if c not in [target_col, protected_col]]
         feature_cols = [c for c in feature_cols if c in df.columns]
@@ -1385,19 +1429,23 @@ def bias_check():
             X[col] = LabelEncoder().fit_transform(X[col].astype(str))
         X = X.fillna(X.mean(numeric_only=True)).fillna(0)
 
-        # Determine positive class
-        if positive_class and positive_class in unique_classes:
+        # Determine positive class and binarize target
+        if y_binary_raw is not None:
+            # Multiclass target binarized by positive_class
+            y_binary = y_binary_raw
             pos_class_str = positive_class
         else:
-            # Default: the class with higher base rate is "positive"
-            class_counts = y_raw.value_counts()
-            pos_class_str = class_counts.idxmax()
+            # Binary target: use specified positive class or default to most frequent
+            if positive_class and positive_class in unique_classes:
+                pos_class_str = positive_class
+            else:
+                class_counts = y_raw.value_counts()
+                pos_class_str = class_counts.idxmax()
 
-        le_y = LabelEncoder()
-        y_enc = le_y.fit_transform(y_raw)
-        # Map: positive class → 1, negative class → 0
-        pos_label_enc = int(le_y.transform([pos_class_str])[0])
-        y_binary = (y_enc == pos_label_enc).astype(int)
+            le_y = LabelEncoder()
+            y_enc = le_y.fit_transform(y_raw)
+            pos_label_enc = int(le_y.transform([pos_class_str])[0])
+            y_binary = (y_enc == pos_label_enc).astype(int)
 
         # Train/test split for fair evaluation
         from sklearn.model_selection import train_test_split
@@ -1414,46 +1462,68 @@ def bias_check():
 
         groups = np.unique(groups_test)
         group_metrics = []
+        min_group_size = float('inf')
         for grp in groups:
             mask = (groups_test == grp)
             grp_y = y_binary[mask]
             grp_pred = y_pred[mask]
             if len(grp_pred) == 0:
                 continue
+            count = int(mask.sum())
+            min_group_size = min(min_group_size, count)
             pos_rate = float(grp_pred.mean())
             tpr = float(((grp_pred == 1) & (grp_y == 1)).sum() / grp_y.sum()) if grp_y.sum() > 0 else 0.0
             fpr = float(((grp_pred == 1) & (grp_y == 0)).sum() / (len(grp_y) - grp_y.sum())) if (len(grp_y) - grp_y.sum()) > 0 else 0.0
             acc = float((grp_pred == grp_y).mean())
             group_metrics.append({
                 'group': str(grp),
-                'count': int(mask.sum()),
-                'positive_rate': round(pos_rate, 4),
-                'true_positive_rate': round(tpr, 4),
-                'false_positive_rate': round(fpr, 4),
-                'accuracy': round(acc, 4),
+                'count': count,
+                'positive_rate': round(max(0.0, min(1.0, pos_rate)), 4),
+                'true_positive_rate': round(max(0.0, min(1.0, tpr)), 4),
+                'false_positive_rate': round(max(0.0, min(1.0, fpr)), 4),
+                'accuracy': round(max(0.0, min(1.0, acc)), 4),
             })
+
+        # Validate group sizes
+        insufficient_groups = [g for g in group_metrics if g['count'] < 5]
+        insufficient_data = len(insufficient_groups) > 0
 
         pos_rates = [g['positive_rate'] for g in group_metrics]
         tprs = [g['true_positive_rate'] for g in group_metrics]
         fprs = [g['false_positive_rate'] for g in group_metrics]
-        max_pos, min_pos = (max(pos_rates), min(pos_rates)) if pos_rates else (1, 1)
+        max_pos, min_pos = (max(pos_rates), min(pos_rates)) if pos_rates else (1.0, 1.0)
+
+        # Clamp to valid range [0, 1]
+        max_pos = max(0.0, min(1.0, max_pos))
+        min_pos = max(0.0, min(1.0, min_pos))
+
         disparate_impact = round(min_pos / max_pos, 4) if max_pos > 0 else 1.0
+        disparate_impact = max(0.0, min(1.0, disparate_impact))
         dp_diff = round(max_pos - min_pos, 4)
+        dp_diff = max(0.0, min(1.0, dp_diff))
 
         # Equalized odds: max difference in TPR AND FPR across groups
         tpr_diff = round(max(tprs) - min(tprs), 4) if len(tprs) > 1 else 0.0
         fpr_diff = round(max(fprs) - min(fprs), 4) if len(fprs) > 1 else 0.0
         eo_diff = round(max(tpr_diff, fpr_diff), 4)
+        eo_diff = max(0.0, min(1.0, eo_diff))
 
         fairness_score = int(max(0, min(100, 100 - dp_diff * 100 - eo_diff * 50)))
-        verdict = 'FAIR' if disparate_impact >= 0.8 and dp_diff < 0.1 else ('POTENTIAL_BIAS' if disparate_impact >= 0.6 else 'BIASED')
+        if insufficient_data:
+            verdict = 'INSUFFICIENT_DATA'
+        else:
+            verdict = 'FAIR' if disparate_impact >= 0.8 and dp_diff < 0.1 else ('POTENTIAL_BIAS' if disparate_impact >= 0.6 else 'BIASED')
 
         recs = []
-        if disparate_impact < 0.8:
+        if insufficient_data:
+            recs.append('Insufficient data: some groups have fewer than 5 observations. Results may be unreliable. Collect more data or choose a protected attribute with larger groups.')
+        if protected_was_binned:
+            recs.append(f'Protected column "{protected_col}" was auto-binned into categories because it had too many unique values ({nunique}). Review binning for appropriateness.')
+        if disparate_impact < 0.8 and not insufficient_data:
             recs.append(f'Disparate impact {disparate_impact:.2f} < 0.8. Reweight samples for "{protected_col}" groups.')
-        if dp_diff > 0.1:
+        if dp_diff > 0.1 and not insufficient_data:
             recs.append(f'Demographic parity diff {dp_diff:.2f}. Apply post-processing calibration or fairness-aware algorithm.')
-        if eo_diff > 0.1:
+        if eo_diff > 0.1 and not insufficient_data:
             recs.append(f'Equalized odds diff {eo_diff:.2f} (TPR diff: {tpr_diff:.2f}, FPR diff: {fpr_diff:.2f}). Consider threshold optimization per group.')
         if not recs:
             recs.append('No significant bias detected. Monitor continuously as new data arrives.')
@@ -1466,16 +1536,19 @@ def bias_check():
                 'equalized_odds_diff': eo_diff,
                 'true_positive_rate_diff': tpr_diff,
                 'false_positive_rate_diff': fpr_diff,
-                'overall_positive_rate': round(float(y_pred.mean()), 4),
+                'overall_positive_rate': round(max(0.0, min(1.0, float(y_pred.mean()))), 4),
                 'positive_class': pos_class_str,
                 'fairness_score': fairness_score,
                 'verdict': verdict,
+                'insufficient_data': insufficient_data,
+                'protected_was_binned': protected_was_binned,
             },
             'recommendations': recs,
             'protected_col': protected_col,
             'target_col': target_col,
             'n_groups': len(group_metrics),
             'n_rows': len(df),
+            'min_group_size': int(min_group_size) if min_group_size != float('inf') else 0,
         })
     except Exception as e:
         logger.exception('bias-check error')

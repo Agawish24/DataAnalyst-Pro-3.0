@@ -10,19 +10,44 @@ const VERDICT_STYLES = {
   FAIR: { color: '#10b981', bg: 'rgba(16,185,129,0.1)', border: 'rgba(16,185,129,0.3)', icon: CheckCircle },
   POTENTIAL_BIAS: { color: '#f59e0b', bg: 'rgba(245,158,11,0.1)', border: 'rgba(245,158,11,0.3)', icon: AlertTriangle },
   BIASED: { color: '#ef4444', bg: 'rgba(239,68,68,0.1)', border: 'rgba(239,68,68,0.3)', icon: XCircle },
+  INSUFFICIENT_DATA: { color: '#f59e0b', bg: 'rgba(245,158,11,0.1)', border: 'rgba(245,158,11,0.3)', icon: AlertTriangle },
 };
 
 export default function BiasFairness() {
   const { datasets, activeDataset, selectDataset, fetchDatasets } = useData();
   const [target, setTarget] = useState('');
   const [protectedCol, setProtectedCol] = useState('');
+  const [positiveClass, setPositiveClass] = useState('');
 
   useEffect(() => { fetchDatasets(); }, []);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
+  const [targetOptions, setTargetOptions] = useState([]);
+  const [protectedOptions, setProtectedOptions] = useState([]);
+  const [positiveClassOptions, setPositiveClassOptions] = useState([]);
 
   const schema = Array.isArray(activeDataset?.schema) ? activeDataset.schema : [];
   const cols = schema.map(c => c.name);
+
+  useEffect(() => {
+    setTargetOptions(cols);
+    setProtectedOptions(cols);
+  }, [cols]);
+
+  useEffect(() => {
+    setPositiveClass('');
+    setPositiveClassOptions([]);
+    if (!activeDataset) return;
+    api.get(`/api/datasets/${activeDataset.id}/data?page=1&pageSize=200`)
+      .then(r => {
+        const rows = r.data?.rows || [];
+        const vals = rows.map(r => r[target]).filter(v => v != null);
+        const unique = [...new Set(vals)];
+        if (unique.length > 2) {
+          setPositiveClassOptions(unique);
+        }
+      }).catch(() => {});
+  }, [activeDataset?.id, target]);
 
   const run = async () => {
     if (!activeDataset) return toast.error('Select a dataset first');
@@ -33,7 +58,7 @@ export default function BiasFairness() {
     try {
       const featureCols = cols.filter(c => c !== target && c !== protectedCol);
       const r = await api.post(`/bias-check/${activeDataset.id}/run`,
-        { target_col: target, protected_col: protectedCol, feature_cols: featureCols });
+        { target_col: target, protected_col: protectedCol, feature_cols: featureCols, task_type: 'classification', positive_class: positiveClass || undefined });
       setResult(r.data);
       toast.success('Fairness analysis complete');
     } catch (e) {
@@ -42,9 +67,13 @@ export default function BiasFairness() {
   };
 
   const fs = result?.fairness_summary;
+  const insufficientData = fs?.insufficient_data || false;
   const verdict = fs?.verdict || 'FAIR';
   const vstyle = VERDICT_STYLES[verdict] || VERDICT_STYLES.FAIR;
   const VIcon = vstyle.icon;
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v || 0));
+  const pct = (v) => (clamp01(v) * 100).toFixed(0);
 
   return (
     <div style={{ padding: 24, maxWidth: 1200, margin: '0 auto', color: '#f3f4f6' }}>
@@ -58,9 +87,8 @@ export default function BiasFairness() {
         </div>
       </div>
 
-      {/* Config */}
       <div style={card}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 12, alignItems: 'end' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr auto', gap: 12, alignItems: 'end' }}>
           <div>
             <label style={{ display: 'block', color: '#9ca3af', fontSize: 12, marginBottom: 6 }}>Dataset</label>
             <select value={activeDataset?.id || ''} onChange={e => selectDataset(parseInt(e.target.value))}
@@ -74,7 +102,7 @@ export default function BiasFairness() {
             <select value={target} onChange={e => setTarget(e.target.value)}
               style={{ width: '100%', background: '#1a1a2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '8px 12px', color: '#f3f4f6', fontSize: 13 }}>
               <option value="">Select target…</option>
-              {cols.map(c => <option key={c} value={c}>{c}</option>)}
+              {targetOptions.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
           <div>
@@ -82,8 +110,18 @@ export default function BiasFairness() {
             <select value={protectedCol} onChange={e => setProtectedCol(e.target.value)}
               style={{ width: '100%', background: '#1a1a2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '8px 12px', color: '#f3f4f6', fontSize: 13 }}>
               <option value="">e.g. gender, region…</option>
-              {cols.map(c => <option key={c} value={c}>{c}</option>)}
+              {protectedOptions.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
+            {positiveClassOptions.length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <label style={{ display: 'block', color: '#9ca3af', fontSize: 11, marginBottom: 4 }}>Positive Class (for multiclass target)</label>
+                <select value={positiveClass} onChange={e => setPositiveClass(e.target.value)}
+                  style={{ width: '100%', background: '#1a1a2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, padding: '6px 10px', color: '#f3f4f6', fontSize: 12 }}>
+                  <option value="">Auto-select</option>
+                  {positiveClassOptions.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+            )}
           </div>
           <button onClick={run} disabled={loading}
             style={{ padding: '9px 20px', background: loading ? '#374151' : 'linear-gradient(135deg,#ec4899,#8b5cf6)', border: 'none', borderRadius: 8, color: '#fff', fontWeight: 600, fontSize: 13, cursor: loading ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap' }}>
@@ -101,7 +139,14 @@ export default function BiasFairness() {
 
       {result && !loading && (
         <>
-          {/* Verdict + score */}
+          {insufficientData && (
+            <div style={{ ...card, background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)', marginBottom: 16 }}>
+              <AlertTriangle size={16} color="#f59e0b" style={{ marginRight: 8 }} />
+              <span style={{ color: '#f59e0b', fontWeight: 600, fontSize: 13 }}>Insufficient Data:</span>
+              <span style={{ color: '#d1d5db', fontSize: 13, marginLeft: 6 }}>Some groups have fewer than 5 observations. Results may be unreliable. Choose a protected attribute with larger groups.</span>
+            </div>
+          )}
+
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12, marginBottom: 16 }}>
             <div style={{ gridColumn: '1', background: vstyle.bg, border: `1px solid ${vstyle.border}`, borderRadius: 12, padding: 20, display: 'flex', alignItems: 'center', gap: 12 }}>
               <VIcon size={28} color={vstyle.color} />
@@ -123,21 +168,19 @@ export default function BiasFairness() {
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-            {/* Positive rate by group */}
             <div style={card}>
               <h3 style={{ margin: '0 0 16px', fontSize: 14, fontWeight: 600, color: '#d1d5db' }}>📊 Positive Rate by Group ({result.protected_col})</h3>
               <ResponsiveContainer width="100%" height={240}>
                 <BarChart data={result.group_metrics}>
                   <XAxis dataKey="group" tick={{ fill: '#9ca3af', fontSize: 11 }} />
-                  <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={v => `${(v * 100).toFixed(0)}%`} />
-                  <Tooltip formatter={v => [`${(v * 100).toFixed(2)}%`]} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
+                  <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={v => `${pct(v / 100)}%`} domain={[0, 1]} />
+                  <Tooltip formatter={v => [`${(clamp01(v) * 100).toFixed(2)}%`]} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
                   <Bar dataKey="positive_rate" name="Positive Rate" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="true_positive_rate" name="True Positive Rate" fill="#6366f1" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
 
-            {/* Accuracy by group */}
             <div style={card}>
               <h3 style={{ margin: '0 0 16px', fontSize: 14, fontWeight: 600, color: '#d1d5db' }}>🎯 Accuracy & Group Size</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 240, overflowY: 'auto' }}>
@@ -145,17 +188,16 @@ export default function BiasFairness() {
                   <div key={g.group} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <div style={{ minWidth: 80, fontSize: 12, color: '#9ca3af', fontWeight: 600 }}>{g.group}</div>
                     <div style={{ flex: 1, background: 'rgba(255,255,255,0.05)', borderRadius: 4, height: 20, overflow: 'hidden' }}>
-                      <div style={{ width: `${g.accuracy * 100}%`, height: '100%', background: 'linear-gradient(90deg,#10b981,#6366f1)', borderRadius: 4 }} />
+                      <div style={{ width: `${pct(g.accuracy)}%`, height: '100%', background: 'linear-gradient(90deg,#10b981,#6366f1)', borderRadius: 4 }} />
                     </div>
-                    <div style={{ minWidth: 50, fontSize: 12, color: '#d1d5db', textAlign: 'right' }}>{(g.accuracy * 100).toFixed(1)}%</div>
-                    <div style={{ minWidth: 55, fontSize: 11, color: '#6b7280' }}>n={g.count}</div>
+                    <div style={{ minWidth: 50, fontSize: 12, color: '#d1d5db', textAlign: 'right' }}>{pct(g.accuracy)}%</div>
+                    <div style={{ minWidth: 55, fontSize: 11, color: '#6b7280' }}>{g.count < 5 ? '⚠️ n=' + g.count : 'n=' + g.count}</div>
                   </div>
                 ))}
               </div>
             </div>
           </div>
 
-          {/* Recommendations */}
           <div style={card}>
             <h3 style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600, color: '#d1d5db' }}>💡 Recommendations</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -168,7 +210,6 @@ export default function BiasFairness() {
             </div>
           </div>
 
-          {/* Group metrics table */}
           <div style={card}>
             <h3 style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600, color: '#d1d5db' }}>📋 Detailed Group Metrics</h3>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
@@ -184,9 +225,9 @@ export default function BiasFairness() {
                   <tr key={g.group} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
                     <td style={{ padding: '8px 12px', color: '#d1d5db', fontWeight: 600 }}>{g.group}</td>
                     <td style={{ padding: '8px 12px', color: '#9ca3af' }}>{g.count}</td>
-                    <td style={{ padding: '8px 12px', color: '#a78bfa' }}>{(g.positive_rate * 100).toFixed(2)}%</td>
-                    <td style={{ padding: '8px 12px', color: '#6366f1' }}>{(g.true_positive_rate * 100).toFixed(2)}%</td>
-                    <td style={{ padding: '8px 12px', color: '#10b981' }}>{(g.accuracy * 100).toFixed(2)}%</td>
+                    <td style={{ padding: '8px 12px', color: '#a78bfa' }}>{pct(g.positive_rate)}%</td>
+                    <td style={{ padding: '8px 12px', color: '#6366f1' }}>{pct(g.true_positive_rate)}%</td>
+                    <td style={{ padding: '8px 12px', color: '#10b981' }}>{pct(g.accuracy)}%</td>
                   </tr>
                 ))}
               </tbody>
