@@ -78,9 +78,9 @@ const validateReadOnlySql = (input) => {
   if (!/^SELECT\b/i.test(normalized)) {
     return { ok: false, error: 'Only SELECT statements are allowed; WITH and other statement types are disabled' };
   }
-  const tableRefs = [...normalized.matchAll(/\\b(?:FROM|JOIN)\\s+([A-Za-z_][A-Za-z0-9_$]*)/gi)];
+  const tableRefs = [...normalized.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_$]*)/gi)];
   if (tableRefs.some(match => match[1].toLowerCase() !== 'dataset') ||
-      /\\b(?:FROM|JOIN)\\s*(?:\\(|["])/i.test(normalized)) {
+      /\b(?:FROM|JOIN)\s*(?:\(|[\"])/i.test(normalized)) {
     return { ok: false, error: 'Queries may only read the selected dataset using FROM dataset or JOIN dataset' };
   }
   if (/\bINTO\b/i.test(normalized)) return { ok: false, error: 'SELECT INTO is not allowed' };
