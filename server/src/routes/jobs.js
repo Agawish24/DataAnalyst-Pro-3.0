@@ -1,6 +1,8 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { requireDatasetOwner } = require('../middleware/datasetAccess');
+const { parseSafeAlertQuery } = require('../utils/alertQuery');
 
 const router = express.Router();
 
@@ -126,12 +128,25 @@ router.get('/alerts/list', authenticate, async (req, res) => {
 router.post('/alerts', authenticate, async (req, res) => {
   try {
     const { name, dataset_id, condition_sql, threshold_value, comparison_operator = '>', notification_channel = 'in_app', notification_config = {} } = req.body;
+    if (typeof name !== 'string' || !name.trim() || !dataset_id) return res.status(400).json({ error: 'name and dataset_id required' });
+    if (!parseSafeAlertQuery(condition_sql)) return res.status(400).json({ error: 'condition_sql must be a single supported aggregate over dataset' });
+    const threshold = Number(threshold_value);
+    if (!Number.isFinite(threshold) || !['>', '<', '>=', '<=', '='].includes(comparison_operator)) {
+      return res.status(400).json({ error: 'Invalid threshold or comparison operator' });
+    }
+    if (!['in_app', 'email', 'webhook'].includes(notification_channel)) return res.status(400).json({ error: 'Invalid notification channel' });
+    if (!notification_config || typeof notification_config !== 'object' || Array.isArray(notification_config)) {
+      return res.status(400).json({ error: 'notification_config must be an object' });
+    }
+    const dataset = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [dataset_id]);
+    if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(dataset.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
     const result = await pool.query(
       'INSERT INTO alerts (name, dataset_id, condition_sql, threshold_value, comparison_operator, notification_channel, notification_config, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
-      [name, dataset_id, condition_sql, threshold_value, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
+      [name.trim(), dataset_id, condition_sql, threshold, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
     );
     res.status(201).json(result.rows[0]);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: 'Unable to create alert' }); }
 });
 
 router.delete('/alerts/:id', authenticate, async (req, res) => {
@@ -142,29 +157,39 @@ router.delete('/alerts/:id', authenticate, async (req, res) => {
 });
 
 // Check all alerts for a dataset
-router.post('/alerts/check/:datasetId', authenticate, async (req, res) => {
+router.post('/alerts/check/:datasetId', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
-    const alerts = await pool.query('SELECT * FROM alerts WHERE dataset_id=$1 AND is_active=true', [req.params.datasetId]);
+    const alerts = await pool.query(
+      'SELECT * FROM alerts WHERE dataset_id=$1 AND created_by=$2 AND is_active=true',
+      [req.params.datasetId, req.user.id]
+    );
     const triggered = [];
+    let invalidConditions = 0;
     for (const alert of alerts.rows) {
+      const parsed = parseSafeAlertQuery(alert.condition_sql);
+      if (!parsed) { invalidConditions++; continue; }
       try {
-        const sql = alert.condition_sql.replace(/\bfrom\s+dataset\b/gi, `FROM data_${req.params.datasetId}`);
-        const r = await pool.query(sql);
-        const val = parseFloat(Object.values(r.rows[0] || {})[0]);
-        let isTriggered = false;
-        if (alert.comparison_operator === '>' && val > alert.threshold_value) isTriggered = true;
-        if (alert.comparison_operator === '<' && val < alert.threshold_value) isTriggered = true;
-        if (alert.comparison_operator === '>=' && val >= alert.threshold_value) isTriggered = true;
-        if (alert.comparison_operator === '<=' && val <= alert.threshold_value) isTriggered = true;
-        if (alert.comparison_operator === '=' && val == alert.threshold_value) isTriggered = true;
+        const column = parsed.column === '*' ? '*' : `"${parsed.column}"`;
+        const cast = parsed.aggregate === 'COUNT' ? '' : '::numeric';
+        const sql = `SELECT ${parsed.aggregate}(${column}${cast}) AS val FROM "data_${req.params.datasetId}"`;
+        const result = await pool.query(sql);
+        const value = Number(result.rows[0]?.val);
+        if (!Number.isFinite(value)) continue;
+        const threshold = Number(alert.threshold_value);
+        const operators = {
+          '>': (a, b) => a > b, '<': (a, b) => a < b,
+          '>=': (a, b) => a >= b, '<=': (a, b) => a <= b,
+          '=': (a, b) => a === b,
+        };
+        const isTriggered = Number.isFinite(threshold) && operators[alert.comparison_operator]?.(value, threshold) === true;
         if (isTriggered) {
-          triggered.push({ alert, triggeredValue: val });
-          await pool.query('INSERT INTO alert_triggers (alert_id, triggered_value) VALUES ($1,$2)', [alert.id, val]);
-          await pool.query('UPDATE alerts SET last_triggered_at=NOW() WHERE id=$1', [alert.id]);
+          triggered.push({ alert, triggeredValue: value });
+          await pool.query('INSERT INTO alert_triggers (alert_id, triggered_value) VALUES ($1,$2)', [alert.id, value]);
+          await pool.query('UPDATE alerts SET last_triggered=NOW() WHERE id=$1 AND created_by=$2', [alert.id, req.user.id]);
         }
-      } catch { /* skip failed checks */ }
+      } catch { /* skip failed checks without executing arbitrary stored SQL */ }
     }
-    res.json({ checked: alerts.rows.length, triggered: triggered.length, details: triggered });
+    res.json({ checked: alerts.rows.length, triggered: triggered.length, invalidConditions, details: triggered });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
