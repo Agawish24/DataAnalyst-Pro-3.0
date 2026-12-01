@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const axios = require('axios');
+const { resolvePublicWebhookTarget } = require('../utils/webhookSecurity');
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 
@@ -14,6 +15,26 @@ const signPayload = (body) => {
 };
 
 const router = express.Router();
+
+const sendWebhook = async (webhook, payload, timeout) => {
+  const target = await resolvePublicWebhookTarget(webhook.url);
+  try {
+    return await axios({
+      method: webhook.method || 'POST',
+      url: target.url,
+      httpsAgent: target.agent,
+      maxRedirects: 0,
+      proxy: false,
+      maxContentLength: 1024 * 1024,
+      maxBodyLength: 1024 * 1024,
+      headers: { 'Content-Type': 'application/json', ...(webhook.headers || {}), ...signPayload(payload) },
+      data: payload,
+      timeout,
+    });
+  } finally {
+    target.agent.destroy();
+  }
+};
 
 // ── Groq AI narrative ────────────────────────────────────────────────────────
 const groqChat = (messages) => new Promise((resolve, reject) => {
@@ -152,6 +173,15 @@ router.post('/', authenticate, async (req, res) => {
       shared = false, min_interval_minutes = null,
     } = req.body;
     if (!name || !url) return res.status(400).json({ error: 'name and url required' });
+    if (!['POST', 'PUT', 'PATCH'].includes(String(method).toUpperCase())) {
+      return res.status(400).json({ error: 'Webhook method must be POST, PUT, or PATCH' });
+    }
+    try {
+      const target = await resolvePublicWebhookTarget(url);
+      target.agent.destroy();
+    } catch (validationError) {
+      return res.status(400).json({ error: validationError.message });
+    }
 
     if (dataset_id) {
       const dataset = await pool.query(
@@ -185,6 +215,14 @@ router.post('/', authenticate, async (req, res) => {
 router.put('/:id', authenticate, async (req, res) => {
   try {
     const { name, url, is_active, metric_col, threshold_column, operator, threshold_operator, threshold_value, event_type, event } = req.body;
+    if (url) {
+      try {
+        const target = await resolvePublicWebhookTarget(url);
+        target.agent.destroy();
+      } catch (validationError) {
+        return res.status(400).json({ error: validationError.message });
+      }
+    }
     const r = await pool.query(
       `UPDATE webhooks SET
          name=COALESCE($1,name), url=COALESCE($2,url), is_active=COALESCE($3,is_active),
@@ -222,7 +260,7 @@ router.post('/:id/test', authenticate, async (req, res) => {
     const wh = r.rows[0];
     const payload = { event: 'test', webhook: wh.name, timestamp: new Date().toISOString(), message: 'Test trigger from DataAnalyst Pro' };
     try {
-      const resp = await axios({ method: wh.method || 'POST', url: wh.url, headers: { 'Content-Type': 'application/json', ...(wh.headers || {}), ...signPayload(payload) }, data: payload, timeout: 10000 });
+      const resp = await sendWebhook(wh, payload, 10000);
       await writeAudit(wh.id, 'test_ok', req.user.id, { status: resp.status });
       res.json({ ok: true, status: resp.status });
     } catch (e) {
@@ -285,7 +323,7 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
     // ── Dispatch webhook ─────────────────────────────────────────────
     let dispatchOk = false, responseStatus = 0;
     try {
-      const resp = await axios({ method: wh.method || 'POST', url: wh.url, headers: { 'Content-Type': 'application/json', ...(wh.headers || {}), ...signPayload(payload) }, data: payload, timeout: 12000 });
+      const resp = await sendWebhook(wh, payload, 12000);
       dispatchOk = true; responseStatus = resp.status;
     } catch (e) { responseStatus = e.response?.status || 0; }
 
