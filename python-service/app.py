@@ -404,36 +404,55 @@ def monte_carlo():
              baseline comparison, and distribution preview curves.
     """
     try:
-        data = request.json
+        data = request.get_json()
         variables = data.get('variables', [])
-        iterations = int(data.get('iterations', 10000))
-        iterations = min(iterations, 100000)
-        baseline_value = float(data.get('baseline_value', 0))
-
-        np.random.seed(42)
+        try:
+            iterations = int(data.get('iterations', 10000))
+            baseline_value = float(data.get('baseline_value', 0))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'iterations and baseline_value must be numeric'}), 400
+        if not 100 <= iterations <= 100000:
+            return jsonify({'error': 'iterations must be between 100 and 100000'}), 400
+        if not np.isfinite(baseline_value):
+            return jsonify({'error': 'baseline_value must be finite'}), 400
+        if not isinstance(variables, list) or not 1 <= len(variables) <= 100 or any(not isinstance(v, dict) for v in variables):
+            return jsonify({'error': 'variables must be a list of 1 to 100 variable objects'}), 400
+        rng = np.random.default_rng(42)
         PERCENTILES = [1, 5, 10, 25, 50, 75, 90, 95, 99]
 
         # ── Sample each variable across all iterations ────────────────────
         var_samples = {}  # name → array of N samples
         for var in variables:
-            dist  = var.get('distribution', 'normal')
-            base  = float(var.get('baseValue', 1))
-            unc   = float(var.get('uncertainty', 0.1))
-            lo    = float(var.get('min', base * (1 - unc)))
-            hi    = float(var.get('max', base * (1 + unc)))
+            try:
+                dist = var.get('distribution', 'normal')
+                base = float(var.get('baseValue', 1))
+                unc = float(var.get('uncertainty', 0.1))
+                lo = float(var.get('min', base * (1 - unc)))
+                hi = float(var.get('max', base * (1 + unc)))
+                weight = float(var.get('weight', 1))
+            except (TypeError, ValueError):
+                return jsonify({'error': 'Variable parameters must be numeric'}), 400
+            if not all(np.isfinite(x) for x in (base, unc, lo, hi, weight)) or unc < 0 or lo > hi:
+                return jsonify({'error': 'Variable values must be finite, uncertainty non-negative, and min <= max'}), 400
+            if dist == 'triangular' and not lo <= base <= hi:
+                return jsonify({'error': 'Triangular distribution requires min <= baseValue <= max'}), 400
+            if dist not in ('normal', 'uniform', 'triangular', 'lognormal'):
+                return jsonify({'error': 'Unsupported distribution: ' + str(dist)}), 400
 
             if dist == 'normal':
                 sigma = base * unc if unc <= 1 else unc
-                samples = np.random.normal(base, max(sigma, 1e-9), iterations)
+                samples = rng.normal(base, max(sigma, 1e-9), iterations)
             elif dist == 'uniform':
-                samples = np.random.uniform(lo, hi, iterations)
+                samples = rng.uniform(lo, hi, iterations)
             elif dist == 'triangular':
-                samples = np.random.triangular(lo, base, hi, iterations)
+                samples = rng.triangular(lo, base, hi, iterations)
             elif dist == 'lognormal':
                 # mu/sigma in log-space so that median = base
                 sigma_ln = float(var.get('sigma', 0.3))
+                if not np.isfinite(sigma_ln) or sigma_ln <= 0:
+                    return jsonify({'error': 'lognormal sigma must be positive and finite'}), 400
                 mu_ln = np.log(max(base, 1e-9))
-                samples = np.random.lognormal(mu_ln, sigma_ln, iterations)
+                samples = rng.lognormal(mu_ln, sigma_ln, iterations)
             else:
                 samples = np.full(iterations, base)
 
