@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { requireDatasetOwner } = require('../middleware/datasetAccess');
 
 const router = express.Router();
 
@@ -74,7 +75,7 @@ router.get('/types', authenticate, (req, res) => {
 
 router.get('/sources', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM streaming_sources ORDER BY created_at DESC');
+    const r = await pool.query('SELECT * FROM streaming_sources WHERE created_by=$1 ORDER BY created_at DESC', [req.user.id]);
     res.json(r.rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -141,7 +142,7 @@ router.get('/feed', (req, res) => {
 });
 
 // Stream rows from an existing dataset (replay mode)
-router.get('/feed/dataset/:id', authenticate, async (req, res) => {
+router.get('/feed/dataset/:id', authenticate, requireDatasetOwner('id'), async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -156,7 +157,7 @@ router.get('/feed/dataset/:id', authenticate, async (req, res) => {
 
     const rows = await pool.query(`SELECT * FROM "data_${req.params.id}" ORDER BY row_index LIMIT 5000`);
     const data = rows.rows.map(r => { const { row_index, ...rest } = r; return rest; });
-    const intervalMs = Math.max(100, parseInt(req.query.interval) || 400);
+    const intervalMs = Math.max(100, Math.min(5000, parseInt(req.query.interval) || 400));
     const loop = req.query.loop === 'true';
     let i = 0;
 
