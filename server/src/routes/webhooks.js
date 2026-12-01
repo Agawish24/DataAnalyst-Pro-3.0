@@ -153,6 +153,14 @@ router.post('/', authenticate, async (req, res) => {
     } = req.body;
     if (!name || !url) return res.status(400).json({ error: 'name and url required' });
 
+    if (dataset_id) {
+      const dataset = await pool.query(
+        `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [dataset_id, req.user.id, req.user.role]
+      );
+      if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    }
+
     // Build rules array — support both legacy single-rule and new multi-rule
     let finalRules = rules;
     if (!finalRules.length && metric_col) {
@@ -229,7 +237,7 @@ router.post('/:id/test', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/trigger', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
     if (!wh.is_active) return res.status(400).json({ error: 'Webhook is disabled' });
@@ -283,7 +291,7 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
 
     // ── Persist: update webhook + write history + lineage in parallel ─
     await Promise.all([
-      pool.query('UPDATE webhooks SET last_triggered=NOW(), trigger_count=trigger_count+1 WHERE id=$1', [wh.id]),
+      pool.query('UPDATE webhooks SET last_triggered=NOW(), trigger_count=trigger_count+1 WHERE id=$1 AND created_by=$2', [wh.id, req.user.id]),
       writeAudit(wh.id, dispatchOk ? 'triggered' : 'trigger_failed', req.user.id, { currentValue, narrative, governance, responseStatus }),
       writeLineage(wh.dataset_id, 'alert_triggered', `user:${req.user.id}`, {
         webhook_name: wh.name, severity: wh.severity, rules_fired: governance.rules_fired,
@@ -301,17 +309,21 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/:id/history', authenticate, async (req, res) => {
   try {
+    const owned = await pool.query('SELECT id FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
+    if (!owned.rows.length) return res.status(404).json({ error: 'Not found' });
     let r;
     try {
       r = await pool.query(
         `SELECT id, triggered_value, status, response_code, narrative, metadata, triggered_at
-         FROM alert_history WHERE webhook_id=$1 ORDER BY triggered_at DESC LIMIT 50`,
-        [req.params.id]
+         FROM alert_history h JOIN webhooks w ON w.id=h.webhook_id
+         WHERE h.webhook_id=$1 AND w.created_by=$2 ORDER BY h.triggered_at DESC LIMIT 50`,
+        [req.params.id, req.user.id]
       );
     } catch {
       r = await pool.query(
-        `SELECT * FROM alert_history WHERE webhook_id=$1 ORDER BY triggered_at DESC LIMIT 50`,
-        [req.params.id]
+        `SELECT h.* FROM alert_history h JOIN webhooks w ON w.id=h.webhook_id
+         WHERE h.webhook_id=$1 AND w.created_by=$2 ORDER BY h.triggered_at DESC LIMIT 50`,
+        [req.params.id, req.user.id]
       );
     }
     res.json(r.rows);
@@ -323,7 +335,7 @@ router.get('/:id/history', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/evaluate', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
     const { conditionMet, ruleResults } = await evaluateAllRules(wh);
