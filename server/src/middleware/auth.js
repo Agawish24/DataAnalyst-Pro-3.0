@@ -56,19 +56,14 @@ const authenticate = async (req, res, next) => {
     req.user = result.rows[0];
 
     // Enforce 2FA if enabled for the user
-    try {
-      const tfa = await pool.query('SELECT enabled FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
-      if (tfa.rows.length && tfa.rows[0].enabled) {
-        const otp = req.headers['x-totp-code'];
-        if (!otp) return res.status(401).json({ error: '2FA code required' });
-        const { verify } = require('otplib');
-        const secretRow = await pool.query('SELECT secret FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
-        if (!secretRow.rows.length || !verify(otp, secretRow.rows[0].secret)) {
-          return res.status(401).json({ error: 'Invalid 2FA code' });
-        }
+    const tfa = await pool.query('SELECT enabled FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
+    if (tfa.rows.length && tfa.rows[0].enabled) {
+      const otp = req.headers['x-totp-code'];
+      if (!otp) return res.status(401).json({ error: '2FA code required' });
+      const secretRow = await pool.query('SELECT secret FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
+      if (!secretRow.rows.length || !verify(otp, secretRow.rows[0].secret)) {
+        return res.status(401).json({ error: 'Invalid 2FA code' });
       }
-    } catch (_) {
-      // 2FA table may not exist yet — skip enforcement gracefully
     }
 
     next();

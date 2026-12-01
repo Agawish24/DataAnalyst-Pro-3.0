@@ -51,11 +51,16 @@ router.post('/save', authenticate, async (req, res) => {
               : c.type === 'float' ? 'NUMERIC'
               : c.type === 'boolean' ? 'BOOLEAN'
               : 'TEXT';
-      return `"${c.name}" ${t}`;
+      // Validate column name: only alphanumeric, underscore, and dot-safe identifiers
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.name)) {
+        throw new Error(`Invalid column name: "${c.name}". Column names must start with a letter or underscore and contain only alphanumeric characters and underscores.`);
+      }
+      const escapedName = c.name.replace(/"/g, '""');
+      return `"${escapedName}" ${t}`;
     }).join(', ');
     await pool.query(`CREATE TABLE IF NOT EXISTS data_${ds.id} (row_index SERIAL PRIMARY KEY, ${colDefs})`);
 
-    const colNames = schemaArr.map(c => `"${c.name}"`).join(', ');
+    const colNames = schemaArr.map(c => `"${c.name.replace(/"/g, '""')}"`).join(', ');
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
