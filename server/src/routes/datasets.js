@@ -117,7 +117,9 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id ORDER BY d.created_at DESC`
+      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id
+       WHERE ($1 = 'admin' OR d.uploaded_by = $2) ORDER BY d.created_at DESC`,
+      [req.user.role, req.user.id]
     );
     res.json(result.rows);
   } catch (err) {
