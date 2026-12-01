@@ -37,6 +37,6 @@ test('rejects loopback IP literals before dispatch', async () => {
 test('pins a public IP literal to the validated HTTPS agent', async () => {
   const target = await resolvePublicWebhookTarget('https://8.8.8.8/hook');
   assert.equal(target.url, 'https://8.8.8.8/hook');
-  assert.equal(typeof target.agent.lookup, 'function');
+  assert.equal(typeof target.agent.options.lookup, 'function');
   target.agent.destroy();
 });
