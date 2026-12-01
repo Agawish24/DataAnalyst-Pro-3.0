@@ -14,10 +14,19 @@ api.interceptors.request.use(config => {
 api.interceptors.response.use(
   res => res,
   err => {
-    if (err.response?.status === 401) {
+    const authAction = (err.config?.url || '').split('?')[0];
+    const expectedCredentialFailure = [
+      '/auth/login',
+      '/auth/register',
+      '/auth/forgot-password',
+      '/auth/reset-password',
+      '/auth/password',
+    ].some(path => authAction.endsWith(path));
+
+    if (err.response?.status === 401 && !expectedCredentialFailure) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      window.location.href = '/login';
+      if (window.location.pathname !== '/login') window.location.assign('/login');
     }
     return Promise.reject(err);
   }
