@@ -288,7 +288,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     const batchSize = 200;
     for (let i = 0; i < rows.length; i += batchSize) {
       const batch = rows.slice(i, i + batchSize);
-      const valPH = batch.map((_, bi) => `(${safeCols.map((_, ci) => `${bi * safeCols.length + ci + 1}`).join(',')})`).join(',');
+      const valPH = batch.map((_, bi) => \`(\${safeCols.map((_, ci) => \`$\${bi * safeCols.length + ci + 1}\`).join(',')})\`).join(',');
       const flat = batch.flatMap(row => cols.map((c, ci) => {
         const v = row[c];
         return schema[ci].type === 'numeric' ? (isNaN(Number(v)) ? null : Number(v)) : (v ?? null);
