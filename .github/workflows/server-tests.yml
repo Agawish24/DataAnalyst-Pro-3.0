@@ -46,6 +46,8 @@ jobs:
           cache-dependency-path: client/package-lock.json
       - name: Install client dependencies
         run: npm ci
+      - name: Run client API tests
+        run: npm test
       - name: Run ESLint
         run: npm run lint
       - name: Build client
