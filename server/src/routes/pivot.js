@@ -8,6 +8,9 @@ const router = express.Router();
 const MAX_ROW_FIELDS = 3;
 const MAX_COL_FIELDS = 2;
 const MAX_CELLS      = 2000;   // rowKeys × colKeys
+
+// PostgreSQL identifier quoting (safe for column names)
+const quotePgIdentifier = (name) => `"${String(name).replace(/"/g, '""')}"`;
 const MAX_COL_KEYS   = 50;     // distinct values in col dimension
 const MAX_ROW_KEYS   = 200;    // distinct values in row dimension
 const STMT_TIMEOUT   = 25000;  // 25 s PostgreSQL statement timeout
@@ -62,7 +65,10 @@ const runCompute = async (datasetId, body, res) => {
     if (!rowF.length) return res.status(400).json({ error: 'At least one row field required' });
 
     // Validate column names against schema
-    const dsResult = await pool.query('SELECT schema, row_count FROM datasets WHERE id=$1', [datasetId]);
+    const dsResult = await pool.query(
+      `SELECT schema, row_count FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
     if (!dsResult.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const schema = dsResult.rows[0].schema;
     const rowCount = dsResult.rows[0].row_count || 0;

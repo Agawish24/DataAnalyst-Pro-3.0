@@ -92,7 +92,7 @@ const detectMissingColumns = async (queryTerms, allCols, currentDatasetId) => {
   return { missing: suspicious, suggestions };
 };
 
-const parseNL = async (text, datasetId) => {
+const parseNL = async (text, datasetId, userId, userRole) => {
   const t = tokenize(text);
   const words = t.split(' ');
 
@@ -100,9 +100,12 @@ const parseNL = async (text, datasetId) => {
     return { sql: `SELECT *\nFROM dataset\nLIMIT 100`, confidence: 0.3, detected: {}, schemaWarnings: ['No dataset selected'], datasetSuggestions: [] };
   }
 
-  const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]).catch(() => ({ rows: [] }));
+  const ds = await pool.query(
+    `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+    [datasetId, userId, userRole]
+  ).catch(() => ({ rows: [] }));
   if (!ds.rows[0]) {
-    return { sql: `SELECT *\nFROM dataset\nLIMIT 100`, confidence: 0.3, detected: {}, schemaWarnings: ['Dataset not found'], datasetSuggestions: [] };
+    return { sql: `SELECT *\nFROM dataset\nLIMIT 100`, confidence: 0.3, detected: {}, schemaWarnings: ['Dataset not found or access denied'], datasetSuggestions: [] };
   }
 
   const raw = ds.rows[0].schema || [];
@@ -334,7 +337,7 @@ const handleConvert = async (req, res) => {
     const inputText = text || question;
     const dsId = dataset_id || datasetId;
     if (!inputText) return res.status(400).json({ error: 'text or question is required' });
-    const result = await parseNL(inputText, dsId);
+    const result = await parseNL(inputText, dsId, req.user.id, req.user.role);
     await pool.query(
       'INSERT INTO nl_queries (natural_text, generated_sql, dataset_id, confidence, user_id) VALUES ($1,$2,$3,$4,$5)',
       [inputText, result.sql, dsId || null, result.confidence, req.user.id]

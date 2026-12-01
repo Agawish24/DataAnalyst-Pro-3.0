@@ -124,10 +124,19 @@ router.delete('/:id', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/simulate', authenticate, async (req, res) => {
   try {
-    const scenario = await pool.query('SELECT * FROM scenarios WHERE id=$1', [req.params.id]);
+    const scenario = await pool.query('SELECT * FROM scenarios WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!scenario.rows.length) return res.status(404).json({ error: 'Not found' });
 
     const sc = scenario.rows[0];
+
+    // Verify dataset access if dataset_id is set
+    if (sc.dataset_id) {
+      const dsCheck = await pool.query(
+        `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [sc.dataset_id, req.user.id, req.user.role]
+      );
+      if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
+    }
     const { overrides = {} } = req.body;
     const vars = sc.variables || [];
     const simVars = vars.map(v => ({

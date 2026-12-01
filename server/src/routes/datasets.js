@@ -8,11 +8,37 @@ const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { getDataQuality } = require('../helpers/dataClean');
 const { computeFullSummary, computeCorrelationMatrix } = require('../helpers/statsHelper');
+const { normalizeColumnNames, quoteIdentifier } = require('../utils/sqlIdentifiers');
 
 const router = express.Router();
 const upload = multer({ dest: 'uploads/', limits: { fileSize: 50 * 1024 * 1024 } });
 
 if (!fs.existsSync('uploads')) fs.mkdirSync('uploads');
+
+// ── Validate dataset ID as integer (prevents SQL injection via table names) ──
+function validateDatasetId(id) {
+  const num = Number.parseInt(id, 10);
+  if (!Number.isSafeInteger(num) || num <= 0 || String(num) !== String(id).trim()) {
+    return null;
+  }
+  return num;
+}
+
+const requireDatasetAccess = async (req, res, next) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+  try {
+    const result = await pool.query(
+      'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    req.datasetId = datasetId;
+    next();
+  } catch (err) {
+    res.status(500).json({ error: 'Unable to verify dataset access' });
+  }
+};
 
 const parseCSV = (filePath) => new Promise((resolve, reject) => {
   const rows = [];
@@ -49,10 +75,12 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       return res.status(400).json({ error: 'File is empty' });
     }
 
-    const schema = Object.keys(rows[0]).map(col => {
+    const originalCols = Object.keys(rows[0]);
+    const safeCols = normalizeColumnNames(originalCols);
+    const schema = originalCols.map((col, index) => {
       const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
       const nums = vals.map(Number).filter(n => !isNaN(n));
-      return { name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text', sample: vals.slice(0, 3) };
+      return { name: safeCols[index], original_name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text', sample: vals.slice(0, 3) };
     });
 
     const datasetName = req.body.name || path.basename(originalname, ext);
@@ -64,16 +92,16 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       await client.query('BEGIN');
 
       const result = await client.query(
-        `INSERT INTO datasets (name, source, original_filename, schema, row_count, column_count, file_size, uploaded_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-        [datasetName, ext.replace('.', '').toUpperCase(), originalname, JSON.stringify(schema), rows.length, Object.keys(rows[0]).length, size, req.user.id]
+        `INSERT INTO datasets (name, source, filename, schema, row_count, uploaded_by)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [datasetName, ext.replace('.', '').toUpperCase(), originalname, JSON.stringify(schema), rows.length, req.user.id]
       );
       dataset = result.rows[0];
 
       // Create per-dataset data table inside the same transaction
       const tableName = `data_${dataset.id}`;
-      const cols = Object.keys(rows[0]);
-      const colDefs = cols.map(c => `"${c.replace(/"/g,'')}" TEXT`).join(', ');
+      const cols = safeCols;
+      const colDefs = cols.map(c => `${quoteIdentifier(c)} TEXT`).join(', ');
       await client.query(`CREATE TABLE IF NOT EXISTS ${tableName} (row_index SERIAL, ${colDefs})`);
 
       // Insert in batches of 500 rows
@@ -81,8 +109,8 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       for (let i = 0; i < rows.length; i += batchSize) {
         const batch = rows.slice(i, i + batchSize);
         const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-        const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-        await client.query(`INSERT INTO ${tableName} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${vals}`, params);
+        const params = batch.flatMap(row => originalCols.map(c => String(row[c] ?? '')));
+        await client.query(`INSERT INTO ${tableName} (${cols.map(quoteIdentifier).join(',')}) VALUES ${vals}`, params);
       }
 
       await client.query('COMMIT');
@@ -106,7 +134,9 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id ORDER BY d.created_at DESC`
+      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id
+       WHERE d.uploaded_by=$1 OR $2='admin' ORDER BY d.created_at DESC`,
+      [req.user.id, req.user.role]
     );
     res.json(result.rows);
   } catch (err) {
@@ -115,11 +145,13 @@ router.get('/', authenticate, async (req, res) => {
 });
 
 // Get dataset details + preview
-router.get('/:id', authenticate, async (req, res) => {
+router.get('/:id', authenticate, requireDatasetAccess, async (req, res) => {
   try {
-    const dataset = await pool.query('SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by=u.id WHERE d.id=$1', [req.params.id]);
+    const datasetId = validateDatasetId(req.params.id);
+    if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const dataset = await pool.query('SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by=u.id WHERE d.id=$1', [datasetId]);
     if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    const tableName = `data_${req.params.id}`;
+    const tableName = `data_${datasetId}`;
     const preview = await pool.query(`SELECT * FROM ${tableName} LIMIT 100`);
     res.json({ ...dataset.rows[0], preview: preview.rows });
   } catch (err) {
@@ -129,11 +161,13 @@ router.get('/:id', authenticate, async (req, res) => {
 
 // Get full data — supports both legacy (limit/offset) and paginated (page/pageSize) params
 // Alias: /preview → /data with limit 20
-router.get('/:id/preview', authenticate, async (req, res) => {
+router.get('/:id/preview', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   req.query.limit = req.query.limit || '20';
   req.query.offset = '0';
   try {
-    const tableName = `data_${req.params.id}`;
+    const tableName = `data_${datasetId}`;
     const count = await pool.query(`SELECT COUNT(*) FROM ${tableName}`);
     const total = parseInt(count.rows[0].count);
     const lim = Math.min(100, parseInt(req.query.limit) || 20);
@@ -144,9 +178,11 @@ router.get('/:id/preview', authenticate, async (req, res) => {
 });
 
 // Alias: /profile → /summary (full profiling report)
-router.get('/:id/profile', authenticate, async (req, res) => {
+router.get('/:id/profile', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
-    const tableName = `data_${req.params.id}`;
+    const tableName = `data_${datasetId}`;
     const data = await pool.query(`SELECT * FROM ${tableName} LIMIT 5000`);
     const rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     const summary = computeFullSummary(rows);
@@ -156,9 +192,11 @@ router.get('/:id/profile', authenticate, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-router.get('/:id/data', authenticate, async (req, res) => {
+router.get('/:id/data', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
-    const tableName = `data_${req.params.id}`;
+    const tableName = `data_${datasetId}`;
     const count = await pool.query(`SELECT COUNT(*) FROM ${tableName}`);
     const total = parseInt(count.rows[0].count);
 
@@ -184,9 +222,11 @@ router.get('/:id/data', authenticate, async (req, res) => {
 });
 
 // Get statistical summary
-router.get('/:id/summary', authenticate, async (req, res) => {
+router.get('/:id/summary', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
-    const tableName = `data_${req.params.id}`;
+    const tableName = `data_${datasetId}`;
     const data = await pool.query(`SELECT * FROM ${tableName} LIMIT 5000`);
     const rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     const summary = computeFullSummary(rows);
@@ -199,14 +239,16 @@ router.get('/:id/summary', authenticate, async (req, res) => {
 });
 
 // Delete dataset
-router.delete('/:id', authenticate, async (req, res) => {
+router.delete('/:id', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
     if (req.user.role !== 'admin' && ds.rows[0].uploaded_by !== req.user.id) return res.status(403).json({ error: 'Forbidden' });
     const dsName = ds.rows[0].name;
-    await pool.query(`DROP TABLE IF EXISTS data_${req.params.id}`);
-    await pool.query('DELETE FROM datasets WHERE id=$1', [req.params.id]);
+    await pool.query(`DROP TABLE IF EXISTS data_${datasetId}`);
+    await pool.query('DELETE FROM datasets WHERE id=$1', [datasetId]);
     const { logAction } = require('../utils/auditLog');
     logAction({ userId: req.user.id, action: 'delete_dataset', resourceType: 'dataset', resourceId: req.params.id, meta: { name: dsName }, ipAddress: req.ip });
     res.json({ message: 'Dataset deleted' });
@@ -232,10 +274,14 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     }
 
     const axios = require('axios');
+    const { fetchPublicHttps } = require('../utils/webhookSecurity');
     const { Readable } = require('stream');
     const csvParser = require('csv-parser');
 
-    const r = await axios.get(csvUrl, { responseType: 'text', timeout: 15000, headers: { Accept: 'text/csv' } });
+    const r = await fetchPublicHttps(axios, csvUrl, {
+      responseType: 'text', timeout: 15000, maxContentLength: 50 * 1024 * 1024,
+      headers: { Accept: 'text/csv' },
+    });
     const content = r.data;
 
     const rows = [];
@@ -246,10 +292,11 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     if (!rows.length) return res.status(400).json({ error: 'Sheet is empty or not accessible. Make sure it is publicly shared.' });
 
     const cols = Object.keys(rows[0]);
-    const schema = cols.map(col => {
+    const safeCols = normalizeColumnNames(cols);
+    const schema = cols.map((col, index) => {
       const vals = rows.slice(0, 100).map(r => r[col]).filter(v => v !== '' && v != null);
       const nums = vals.filter(v => !isNaN(Number(v)));
-      return { name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text' };
+      return { name: safeCols[index], original_name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text' };
     });
 
     const finalName = dsName || (sheetMatch ? 'Google Sheet Import' : `CSV: ${csvUrl.split('/').pop().split('?')[0]}`);
@@ -259,8 +306,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     );
     const dataset = result.rows[0];
     const tableName = `data_${dataset.id}`;
-    const safeCols = cols.map(c => c.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1').substring(0, 60).toLowerCase());
-    const colDefs = safeCols.map((c, i) => `"${c}" ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
+    const colDefs = safeCols.map((c, i) => `${quoteIdentifier(c)} ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
     await pool.query(`CREATE TABLE IF NOT EXISTS "${tableName}" (row_index SERIAL, ${colDefs})`);
 
     const batchSize = 200;
@@ -271,7 +317,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
         const v = row[c];
         return schema[ci].type === 'numeric' ? (isNaN(Number(v)) ? null : Number(v)) : (v ?? null);
       }));
-      await pool.query(`INSERT INTO "${tableName}" (${safeCols.map(c => `"${c}"`).join(',')}) VALUES ${valPH}`, flat);
+      await pool.query(`INSERT INTO "${tableName}" (${safeCols.map(quoteIdentifier).join(',')}) VALUES ${valPH}`, flat);
     }
 
     res.status(201).json({ ...dataset, rowCount: rows.length, columns: cols.length, preview: rows.slice(0, 5) });
@@ -284,11 +330,13 @@ router.post('/google-sheets', authenticate, async (req, res) => {
 });
 
 // Export dataset as CSV (standard)
-router.get('/:id/export', authenticate, async (req, res) => {
+router.get('/:id/export', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
-    const data = await pool.query(`SELECT * FROM data_${req.params.id} ORDER BY row_index LIMIT 10000`);
+    const data = await pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index LIMIT 10000`);
     const rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     if (!rows.length) return res.status(400).json({ error: 'No data to export' });
     const cols = Object.keys(rows[0]);
@@ -304,9 +352,11 @@ router.get('/:id/export', authenticate, async (req, res) => {
 });
 
 // Large dataset streaming export (chunked CSV for millions of rows)
-router.get('/:id/export/csv', authenticate, async (req, res) => {
+router.get('/:id/export/csv', authenticate, requireDatasetAccess, async (req, res) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
     const dataset = ds.rows[0];
     const schema = Array.isArray(dataset.schema) ? dataset.schema : [];
@@ -321,7 +371,7 @@ router.get('/:id/export/csv', authenticate, async (req, res) => {
     let offset = 0;
     let done = false;
     while (!done) {
-      const chunk = await pool.query(`SELECT * FROM "data_${dataset.id}" ORDER BY row_index LIMIT $1 OFFSET $2`, [CHUNK, offset]);
+      const chunk = await pool.query(`SELECT * FROM "data_${datasetId}" ORDER BY row_index LIMIT $1 OFFSET $2`, [CHUNK, offset]);
       if (!chunk.rows.length) { done = true; break; }
       for (const row of chunk.rows) {
         const line = cols.map(c => {

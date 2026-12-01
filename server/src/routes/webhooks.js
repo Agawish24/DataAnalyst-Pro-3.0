@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const axios = require('axios');
+const { resolvePublicWebhookTarget } = require('../utils/webhookSecurity');
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 
@@ -14,6 +15,26 @@ const signPayload = (body) => {
 };
 
 const router = express.Router();
+
+const sendWebhook = async (webhook, payload, timeout) => {
+  const target = await resolvePublicWebhookTarget(webhook.url);
+  try {
+    return await axios({
+      method: webhook.method || 'POST',
+      url: target.url,
+      httpsAgent: target.agent,
+      maxRedirects: 0,
+      proxy: false,
+      maxContentLength: 1024 * 1024,
+      maxBodyLength: 1024 * 1024,
+      headers: { 'Content-Type': 'application/json', ...(webhook.headers || {}), ...signPayload(payload) },
+      data: payload,
+      timeout,
+    });
+  } finally {
+    target.agent.destroy();
+  }
+};
 
 // ── Groq AI narrative ────────────────────────────────────────────────────────
 const groqChat = (messages) => new Promise((resolve, reject) => {
@@ -152,6 +173,23 @@ router.post('/', authenticate, async (req, res) => {
       shared = false, min_interval_minutes = null,
     } = req.body;
     if (!name || !url) return res.status(400).json({ error: 'name and url required' });
+    if (!['POST', 'PUT', 'PATCH'].includes(String(method).toUpperCase())) {
+      return res.status(400).json({ error: 'Webhook method must be POST, PUT, or PATCH' });
+    }
+    try {
+      const target = await resolvePublicWebhookTarget(url);
+      target.agent.destroy();
+    } catch (validationError) {
+      return res.status(400).json({ error: validationError.message });
+    }
+
+    if (dataset_id) {
+      const dataset = await pool.query(
+        `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [dataset_id, req.user.id, req.user.role]
+      );
+      if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    }
 
     // Build rules array — support both legacy single-rule and new multi-rule
     let finalRules = rules;
@@ -177,6 +215,14 @@ router.post('/', authenticate, async (req, res) => {
 router.put('/:id', authenticate, async (req, res) => {
   try {
     const { name, url, is_active, metric_col, threshold_column, operator, threshold_operator, threshold_value, event_type, event } = req.body;
+    if (url) {
+      try {
+        const target = await resolvePublicWebhookTarget(url);
+        target.agent.destroy();
+      } catch (validationError) {
+        return res.status(400).json({ error: validationError.message });
+      }
+    }
     const r = await pool.query(
       `UPDATE webhooks SET
          name=COALESCE($1,name), url=COALESCE($2,url), is_active=COALESCE($3,is_active),
@@ -214,7 +260,7 @@ router.post('/:id/test', authenticate, async (req, res) => {
     const wh = r.rows[0];
     const payload = { event: 'test', webhook: wh.name, timestamp: new Date().toISOString(), message: 'Test trigger from DataAnalyst Pro' };
     try {
-      const resp = await axios({ method: wh.method || 'POST', url: wh.url, headers: { 'Content-Type': 'application/json', ...(wh.headers || {}), ...signPayload(payload) }, data: payload, timeout: 10000 });
+      const resp = await sendWebhook(wh, payload, 10000);
       await writeAudit(wh.id, 'test_ok', req.user.id, { status: resp.status });
       res.json({ ok: true, status: resp.status });
     } catch (e) {
@@ -229,7 +275,7 @@ router.post('/:id/test', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/trigger', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
     if (!wh.is_active) return res.status(400).json({ error: 'Webhook is disabled' });
@@ -277,13 +323,13 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
     // ── Dispatch webhook ─────────────────────────────────────────────
     let dispatchOk = false, responseStatus = 0;
     try {
-      const resp = await axios({ method: wh.method || 'POST', url: wh.url, headers: { 'Content-Type': 'application/json', ...(wh.headers || {}), ...signPayload(payload) }, data: payload, timeout: 12000 });
+      const resp = await sendWebhook(wh, payload, 12000);
       dispatchOk = true; responseStatus = resp.status;
     } catch (e) { responseStatus = e.response?.status || 0; }
 
     // ── Persist: update webhook + write history + lineage in parallel ─
     await Promise.all([
-      pool.query('UPDATE webhooks SET last_triggered=NOW(), trigger_count=trigger_count+1 WHERE id=$1', [wh.id]),
+      pool.query('UPDATE webhooks SET last_triggered=NOW(), trigger_count=trigger_count+1 WHERE id=$1 AND created_by=$2', [wh.id, req.user.id]),
       writeAudit(wh.id, dispatchOk ? 'triggered' : 'trigger_failed', req.user.id, { currentValue, narrative, governance, responseStatus }),
       writeLineage(wh.dataset_id, 'alert_triggered', `user:${req.user.id}`, {
         webhook_name: wh.name, severity: wh.severity, rules_fired: governance.rules_fired,
@@ -301,17 +347,21 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/:id/history', authenticate, async (req, res) => {
   try {
+    const owned = await pool.query('SELECT id FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
+    if (!owned.rows.length) return res.status(404).json({ error: 'Not found' });
     let r;
     try {
       r = await pool.query(
-        `SELECT id, triggered_value, status, response_code, narrative, metadata, triggered_at
-         FROM alert_history WHERE webhook_id=$1 ORDER BY triggered_at DESC LIMIT 50`,
-        [req.params.id]
+        `SELECT h.id, h.triggered_value, h.status, h.response_code, h.narrative, h.metadata, h.triggered_at
+         FROM alert_history h JOIN webhooks w ON w.id=h.webhook_id
+         WHERE h.webhook_id=$1 AND w.created_by=$2 ORDER BY h.triggered_at DESC LIMIT 50`,
+        [req.params.id, req.user.id]
       );
     } catch {
       r = await pool.query(
-        `SELECT * FROM alert_history WHERE webhook_id=$1 ORDER BY triggered_at DESC LIMIT 50`,
-        [req.params.id]
+        `SELECT h.* FROM alert_history h JOIN webhooks w ON w.id=h.webhook_id
+         WHERE h.webhook_id=$1 AND w.created_by=$2 ORDER BY h.triggered_at DESC LIMIT 50`,
+        [req.params.id, req.user.id]
       );
     }
     res.json(r.rows);
@@ -323,7 +373,7 @@ router.get('/:id/history', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/evaluate', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
     const { conditionMet, ruleResults } = await evaluateAllRules(wh);

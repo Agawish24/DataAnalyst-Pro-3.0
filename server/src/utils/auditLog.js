@@ -14,7 +14,7 @@ const pool = require('../db/pool');
 async function logAction({ userId, action, resourceType = 'system', resourceId = null, meta = {}, ipAddress = null }) {
   try {
     await pool.query(
-      `INSERT INTO audit_logs (user_id, action, resource_type, resource_id, metadata, ip_address)
+      `INSERT INTO audit_logs (user_id, action, resource_type, resource_id, details, ip_address)
        VALUES ($1, $2, $3, $4, $5, $6)`,
       [userId || null, action, resourceType, resourceId ? String(resourceId) : null, JSON.stringify(meta), ipAddress]
     );

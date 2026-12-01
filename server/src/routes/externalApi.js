@@ -52,8 +52,8 @@ const setRateLimitHeaders = (res, rl) => {
 
 // ── API key authentication middleware ────────────────────────────────────────
 const apiKeyAuth = async (req, res, next) => {
-  const key = req.headers['x-api-key'] || req.query.api_key;
-  if (!key) return apiError(res, 401, 'MISSING_API_KEY', 'API key required', 'Pass X-Api-Key header or ?api_key= query param');
+  const key = req.headers['x-api-key'];
+  if (!key) return apiError(res, 401, 'MISSING_API_KEY', 'API key required', 'Pass X-Api-Key header');
   if (!key.startsWith('dap_')) return apiError(res, 401, 'INVALID_KEY_FORMAT', 'API key format invalid', 'Keys begin with dap_');
   try {
     const result = await pool.query(
@@ -251,6 +251,13 @@ router.get('/v1/datasets/:id/data', apiKeyAuth, async (req, res) => {
     const dsId = parseInt(req.params.id);
     if (isNaN(dsId)) return apiError(res, 400, 'INVALID_DATASET_ID', 'dataset id must be an integer');
 
+    // Verify dataset ownership for the API key's user
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND uploaded_by=$2`,
+      [dsId, req.apiKey.user_id]
+    );
+    if (!dsCheck.rows.length) return apiError(res, 404, 'DATASET_NOT_FOUND', `Dataset ${req.params.id} not found`, 'Check the dataset ID at GET /v1/datasets');
+
     const limit = Math.min(parseInt(req.query.limit) || 500, 10000);
 
     // Cursor-based: cursor = last seen row_index; fallback to offset
@@ -293,29 +300,24 @@ router.get('/v1/datasets/:id/data', apiKeyAuth, async (req, res) => {
   }
 });
 
-// POST /v1/query  — SQL query with SELECT-only guard + RBAC
+const { validateReadOnlySql } = require('../utils/sqlGuard');
+
+// POST /v1/query  — SQL query with strict read-only guard + RBAC
 router.post('/v1/query', apiKeyAuth, async (req, res) => {
   if (!hasPermission(req.apiKey, 'query')) return apiError(res, 403, 'PERMISSION_DENIED', 'This key does not have query permission', 'Upgrade key role to analyst or admin');
   try {
     const { sql, dataset_id } = req.body;
     if (!sql) return apiError(res, 400, 'MISSING_SQL', 'sql field is required');
 
-    // Strict read-only guard
-    const normalised = sql.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\n]*/g, '').trim().toUpperCase();
-    const forbidden = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE', 'GRANT', 'REVOKE', 'COPY', 'EXECUTE', 'CALL', 'DO'];
-    const found = forbidden.find(kw => new RegExp(`\\b${kw}\\b`).test(normalised));
-    if (found) return apiError(res, 403, 'READ_ONLY_VIOLATION', `${found} is not allowed — API queries must be SELECT only`);
-
-    if (!normalised.startsWith('SELECT') && !normalised.startsWith('WITH')) {
-      return apiError(res, 400, 'INVALID_QUERY', 'Query must start with SELECT or WITH');
-    }
+    const safeSql = validateReadOnlySql(sql);
+    if (!safeSql) return apiError(res, 403, 'READ_ONLY_VIOLATION', 'Query rejected — only SELECT queries allowed');
 
     // Replace generic "dataset" table reference with actual table
-    const safeSql = dataset_id
-      ? sql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${dataset_id}`)
-      : sql;
+    const resolvedSql = dataset_id
+      ? safeSql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${parseInt(dataset_id)}`)
+      : safeSql;
 
-    const result = await pool.query(safeSql);
+    const result = await pool.query(resolvedSql);
     const rows = result.rows;
 
     // Governance
@@ -339,6 +341,13 @@ router.post('/v1/query', apiKeyAuth, async (req, res) => {
 router.get('/v1/profile/:datasetId', apiKeyAuth, async (req, res) => {
   if (!hasPermission(req.apiKey, 'read')) return apiError(res, 403, 'PERMISSION_DENIED', 'This key does not have read permission');
   try {
+    // Verify dataset ownership for the API key's user
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND uploaded_by=$2`,
+      [req.params.datasetId, req.apiKey.user_id]
+    );
+    if (!dsCheck.rows.length) return apiError(res, 404, 'PROFILE_NOT_FOUND', 'No profile found for this dataset', 'Generate a profile from the Profiling page first');
+
     const cached = await pool.query(
       'SELECT * FROM data_profiles WHERE dataset_id=$1 ORDER BY generated_at DESC LIMIT 1',
       [req.params.datasetId]

@@ -7,6 +7,8 @@ node_modules/
 .env.local
 .env.production
 .env.*.local
+ENV/
+env/
 
 # Build output
 client/dist/

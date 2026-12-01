@@ -2,9 +2,23 @@ const express = require('express');
 const https = require('https');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
-const { pyPost } = require('../utils/pythonClient');
+const { pyPost, PYTHON_SERVICE } = require('../utils/pythonClient');
 
 const router = express.Router();
+
+const pythonUnavailable = (res, reason = 'not configured') => {
+  if (reason === 'not configured') {
+    return res.status(503).json({ error: 'Python ML service not configured' });
+  }
+  return res.status(503).json({ error: 'Python ML service unavailable' });
+};
+
+const requirePython = (res) => {
+  if (!process.env.PYTHON_SERVICE_URL) {
+    return pythonUnavailable(res, 'not configured');
+  }
+  return null;
+};
 
 // ── Groq AI helper ───────────────────────────────────────────────────────────
 const groqChat = (messages, model = 'llama-3.1-8b-instant') => new Promise((resolve, reject) => {
@@ -71,17 +85,25 @@ const detectTaskType = (rows, targetCol, requested) => {
 // ── Single-dataset run ────────────────────────────────────────────────────────
 router.post('/:datasetId/run', authenticate, async (req, res) => {
   try {
+    const pythonCheck = requirePython(res);
+    if (pythonCheck) return pythonCheck;
     const { target_col, feature_cols, task_type } = req.body;
     if (!target_col) return res.status(400).json({ error: 'target_col required' });
 
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+
     const [dataResult, metaResult] = await Promise.all([
-      pool.query(`SELECT * FROM data_${req.params.datasetId} LIMIT 3000`),
-      pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]),
+      pool.query(`SELECT * FROM data_${datasetId} LIMIT 3000`),
+      pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
     ]);
 
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
-    const ds = metaResult.rows[0];
-    const datasetName = ds?.name || `Dataset ${req.params.datasetId}`;
+    const datasetName = ds.rows[0]?.name || `Dataset ${req.params.datasetId}`;
     const detectedTask = detectTaskType(rows, target_col, task_type);
     const runAt = new Date().toISOString();
 
@@ -123,7 +145,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
 
     res.json({ ...mlData, runId: saved.rows[0].id, narrative, governance });
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return res.status(503).json({ error: 'Python ML service unavailable' });
+    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
     if (err.code === '42P01' || err.message?.includes('does not exist')) return res.status(404).json({ error: 'Dataset data table not found — run the seed script or select a different dataset.' });
     res.status(500).json({ error: err.response?.data?.error || err.message });
   }
@@ -132,9 +154,20 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
 // ── Cross-dataset AutoML ──────────────────────────────────────────────────────
 router.post('/cross-dataset', authenticate, async (req, res) => {
   try {
+    const pythonCheck = requirePython(res);
+    if (pythonCheck) return pythonCheck;
     const { dataset_ids, join_key, target_col, feature_cols, task_type } = req.body;
     if (!dataset_ids?.length || dataset_ids.length < 2) return res.status(400).json({ error: 'Provide at least 2 dataset_ids' });
     if (!target_col) return res.status(400).json({ error: 'target_col required' });
+
+    // Verify ownership of all datasets
+    for (const id of dataset_ids) {
+      const dsCheck = await pool.query(
+        `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [id, req.user.id, req.user.role]
+      );
+      if (!dsCheck.rows.length) return res.status(404).json({ error: `Dataset ${id} not found or access denied` });
+    }
 
     const [allRows, metas] = await Promise.all([
       Promise.all(dataset_ids.map(id =>
@@ -182,7 +215,7 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
 
     res.json({ ...mlData, narrative, governance, cross_dataset: true, dataset_label: datasetLabel });
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return res.status(503).json({ error: 'Python ML service unavailable' });
+    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
     res.status(500).json({ error: err.response?.data?.error || err.message });
   }
 });

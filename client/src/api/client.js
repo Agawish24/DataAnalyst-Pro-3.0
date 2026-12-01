@@ -11,15 +11,68 @@ api.interceptors.request.use(config => {
   return config;
 });
 
+const clearSession = () => {
+  delete api.defaults.headers.common.Authorization;
+  localStorage.removeItem('token');
+  localStorage.removeItem('refreshToken');
+  localStorage.removeItem('user');
+  if (window.location.pathname !== '/login') {
+    window.location.assign('/login');
+  }
+};
+
+let refreshPromise = null;
+
 api.interceptors.response.use(
-  res => res,
-  err => {
-    if (err.response?.status === 401) {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-      window.location.href = '/login';
+  response => response,
+  async error => {
+    const originalRequest = error.config;
+    const requestUrl = originalRequest?.url || '';
+    const isAuthEndpoint = ['/auth/login', '/auth/register', '/auth/refresh']
+      .some(path => requestUrl.includes(path));
+
+    if (error.response?.status !== 401 || !originalRequest ||
+        originalRequest._retry || isAuthEndpoint) {
+      return Promise.reject(error);
     }
-    return Promise.reject(err);
+
+    const refreshToken = localStorage.getItem('refreshToken');
+    if (!refreshToken) {
+      clearSession();
+      return Promise.reject(error);
+    }
+
+    originalRequest._retry = true;
+    if (!refreshPromise) {
+      refreshPromise = axios.post(
+        '/auth/refresh',
+        { refreshToken },
+        { baseURL: '/api', timeout: 10000 }
+      ).then(response => {
+        const newToken = response.data?.token;
+        if (!newToken) throw new Error('Refresh response did not include an access token');
+        localStorage.setItem('token', newToken);
+        if (response.data.refreshToken) {
+          localStorage.setItem('refreshToken', response.data.refreshToken);
+        }
+        api.defaults.headers.common.Authorization = `Bearer ${newToken}`;
+        return newToken;
+      }).catch(refreshError => {
+        clearSession();
+        throw refreshError;
+      }).finally(() => {
+        refreshPromise = null;
+      });
+    }
+
+    try {
+      const newToken = await refreshPromise;
+      originalRequest.headers = originalRequest.headers || {};
+      originalRequest.headers.Authorization = `Bearer ${newToken}`;
+      return api(originalRequest);
+    } catch (refreshError) {
+      return Promise.reject(refreshError);
+    }
   }
 );
 

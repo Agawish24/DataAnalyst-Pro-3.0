@@ -99,7 +99,7 @@ router.delete('/sources/:id', authenticate, async (req, res) => {
 });
 
 // SSE feed endpoint — real-time mock data stream
-router.get('/feed', (req, res) => {
+router.get('/feed', authenticate, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -148,13 +148,22 @@ router.get('/feed/dataset/:id', authenticate, async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
 
+  const datasetId = Number.parseInt(req.params.id, 10);
+  if (!Number.isSafeInteger(datasetId) || datasetId <= 0 || String(datasetId) !== String(req.params.id)) {
+    res.write(`data: ${JSON.stringify({ error: 'Invalid dataset ID' })}\n\n`);
+    return res.end();
+  }
+
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
+    const ds = await pool.query(
+      `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) { res.write(`data: ${JSON.stringify({ error: 'Dataset not found' })}
 
 `); return res.end(); }
 
-    const rows = await pool.query(`SELECT * FROM "data_${req.params.id}" ORDER BY row_index LIMIT 5000`);
+    const rows = await pool.query(`SELECT * FROM "data_${datasetId}" ORDER BY row_index LIMIT 5000`);
     const data = rows.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     const intervalMs = Math.max(100, parseInt(req.query.interval) || 400);
     const loop = req.query.loop === 'true';

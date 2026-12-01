@@ -23,7 +23,10 @@ router.post('/:datasetId/snapshot', authenticate, async (req, res) => {
   try {
     const { summary } = req.body;
     const dsId = req.params.datasetId;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [dsId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     // Get next version number
@@ -45,6 +48,13 @@ router.post('/:datasetId/snapshot', authenticate, async (req, res) => {
 // List versions
 router.get('/:datasetId', authenticate, async (req, res) => {
   try {
+    // Verify dataset access first
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+
     const result = await pool.query(
       `SELECT v.*, u.name as creator_name FROM dataset_versions v LEFT JOIN users u ON v.created_by=u.id WHERE v.dataset_id=$1 ORDER BY v.version_number DESC`,
       [req.params.datasetId]
@@ -56,6 +66,15 @@ router.get('/:datasetId', authenticate, async (req, res) => {
 // Rollback to a version
 router.post('/:datasetId/rollback/:versionId', authenticate, async (req, res) => {
   try {
+    const datasetId = req.params.datasetId;
+
+    // Verify dataset access first
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+
     const version = await pool.query('SELECT * FROM dataset_versions WHERE id=$1 AND dataset_id=$2', [req.params.versionId, req.params.datasetId]);
     if (!version.rows.length) return res.status(404).json({ error: 'Version not found' });
     const v = version.rows[0];

@@ -44,7 +44,7 @@ DataAnalyst Pro consolidates the capabilities of five separate enterprise tools 
 │         PostgreSQL           │   │     Python ML Microservice      │
 │   54 Tables  ·  JSONB Meta   │   │   Flask  ·  scikit-learn        │
 │   Per-Dataset Data Tables    │   │   Prophet  ·  statsmodels       │
-│   Full-Text + JSONB Indexes  │   │   SciPy  ·  10 ML Endpoints     │
+│   Full-Text + JSONB Indexes  │   │   SciPy  ·  11 ML Endpoints     │
 │   Connection Pooling         │   │   Port 8000                     │
 └──────────────────────────────┘   └─────────────────────────────────┘
 ```
@@ -507,6 +507,9 @@ POST /api/audit/log                # { action, resource_type, resource_id, detai
 
 ## Python Microservice Endpoints
 
+> **Note:** The Python ML microservice runs as a **separate dedicated service** at [`Agawish24/Python`](https://github.com/Agawish24/Python). Deploy it independently on Railway (or any host) and set `PYTHON_SERVICE_URL` on the Node backend to point to it.
+
+
 | Endpoint | Description |
 |----------|-------------|
 | `POST /analytics/regression` | Linear + polynomial regression — R², RMSE, residual data |
@@ -600,7 +603,7 @@ pip install flask pandas numpy scikit-learn scipy statsmodels prophet flask-cors
 
 # Set environment variables
 export DATABASE_URL="postgresql://user:password@localhost:5432/dataanalyst"
-export JWT_SECRET="your-secret-key"
+export JWT_SECRET="change-me-generate-64-char-hex"
 export NODE_ENV="development"
 
 # Start all three services (separate terminals)
@@ -688,15 +691,18 @@ If you want **all ML features working**, deploy the Python service as a second R
 | `NODE_ENV` | ✅ | `production` | Tells the server to serve built frontend files |
 | `PORT` | ❌ | `3001` | Railway overrides this automatically |
 | `PYTHON_SERVICE_URL` | ❌ | none | URL to your deployed Python ML service |
+| `PYTHON_SERVICE_API_KEY` | ✅ | none | Shared secret for Node→Python ML service auth |
+| `ALLOWED_ORIGINS` | ✅ | none | Comma-separated CORS origin allowlist |
+| `ENCRYPTION_KEY` | ✅ | none | AES-256-GCM key for credential encryption at rest |
 | `ZOHO_CLIENT_ID` | ❌ | none | Zoho CRM OAuth |
 | `ZOHO_CLIENT_SECRET` | ❌ | none | Zoho CRM OAuth |
 | `GROQ_API_KEY` | ❌ | none | AI assistant (Groq API) |
-
----
+| `HERMES_WEBHOOK_URL` | ❌ | none | Hermes Agent error reporting webhook URL |
+| `HERMES_WEBHOOK_SECRET` | ❌ | none | Shared secret for Hermes Agent webhook auth |
+|
+|---
 
 ### Monorepo vs Separate Services
-
-This is a **monorepo** (all code in one repo). Railway handles it by:
 1. Building the frontend into `client/dist`
 2. Running the backend which serves both `/api/*` and static files
 
