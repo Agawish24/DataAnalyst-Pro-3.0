@@ -269,14 +269,19 @@ router.get('/v1/datasets', apiKeyAuth, async (req, res) => {
 router.get('/v1/datasets/:id/data', apiKeyAuth, async (req, res) => {
   if (!hasPermission(req.apiKey, 'read')) return apiError(res, 403, 'PERMISSION_DENIED', 'This key does not have read permission');
   try {
-    const dsId = parseInt(req.params.id);
-    if (isNaN(dsId)) return apiError(res, 400, 'INVALID_DATASET_ID', 'dataset id must be an integer');
+    if (!/^[1-9]\d*$/.test(req.params.id)) return apiError(res, 400, 'INVALID_DATASET_ID', 'dataset id must be a positive integer');
+    const dsId = Number(req.params.id);
+    const owner = await pool.query('SELECT id FROM datasets WHERE id=$1 AND uploaded_by=$2', [dsId, req.apiKey.user_id]);
+    if (!owner.rows.length) return apiError(res, 404, 'DATASET_NOT_FOUND', 'Dataset not found');
 
-    const limit = Math.min(parseInt(req.query.limit) || 500, 10000);
-
-    // Cursor-based: cursor = last seen row_index; fallback to offset
-    const cursor = req.query.cursor ? parseInt(req.query.cursor) : null;
-    const offset = req.query.offset ? parseInt(req.query.offset) : 0;
+    const limit = Number(req.query.limit ?? 500);
+    const cursor = req.query.cursor !== undefined ? Number(req.query.cursor) : null;
+    const offset = Number(req.query.offset ?? 0);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10000 ||
+        (cursor !== null && (!Number.isInteger(cursor) || cursor < 0)) ||
+        !Number.isInteger(offset) || offset < 0) {
+      return apiError(res, 400, 'INVALID_PAGINATION', 'limit, cursor, or offset is outside the allowed range');
+    }
 
     let result;
     if (cursor !== null) {
@@ -317,42 +322,52 @@ router.get('/v1/datasets/:id/data', apiKeyAuth, async (req, res) => {
 // POST /v1/query  — SQL query with SELECT-only guard + RBAC
 router.post('/v1/query', apiKeyAuth, async (req, res) => {
   if (!hasPermission(req.apiKey, 'query')) return apiError(res, 403, 'PERMISSION_DENIED', 'This key does not have query permission', 'Upgrade key role to analyst or admin');
+  let client;
   try {
-    const { sql, dataset_id } = req.body;
-    if (!sql) return apiError(res, 400, 'MISSING_SQL', 'sql field is required');
+    const { sql, dataset_id } = req.body || {};
+    if (typeof sql !== 'string' || !sql.trim()) return apiError(res, 400, 'MISSING_SQL', 'sql field is required');
+    if (sql.length > 100000 || sql.includes('\u0000')) return apiError(res, 400, 'INVALID_QUERY', 'Query is empty, invalid, or too long');
+    if (!dataset_id || !/^[1-9]\d*$/.test(String(dataset_id))) return apiError(res, 400, 'INVALID_DATASET_ID', 'A valid dataset_id is required');
 
-    // Strict read-only guard
-    const normalised = sql.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\n]*/g, '').trim().toUpperCase();
-    const forbidden = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE', 'GRANT', 'REVOKE', 'COPY', 'EXECUTE', 'CALL', 'DO'];
-    const found = forbidden.find(kw => new RegExp(`\\b${kw}\\b`).test(normalised));
-    if (found) return apiError(res, 403, 'READ_ONLY_VIOLATION', `${found} is not allowed — API queries must be SELECT only`);
+    const dataset = await pool.query(
+      'SELECT id FROM datasets WHERE id=$1 AND uploaded_by=$2',
+      [dataset_id, req.apiKey.user_id]
+    );
+    if (!dataset.rows.length) return apiError(res, 404, 'DATASET_NOT_FOUND', 'Dataset not found');
 
-    if (!normalised.startsWith('SELECT') && !normalised.startsWith('WITH')) {
-      return apiError(res, 400, 'INVALID_QUERY', 'Query must start with SELECT or WITH');
+    const normalized = sql.replace(/\s+;\s*$/, '').trim();
+    if (normalized.includes(';') || /--|\/\*/.test(normalized) ||
+        !/^SELECT\b/i.test(normalized) || /\bWITH\b|\bUNION\b|\bINTERSECT\b|\bEXCEPT\b|\bINTO\b|\bFOR\s+(UPDATE|SHARE)\b/i.test(normalized) ||
+        /\bpg_[a-z0-9_]*\s*\(|\b(set_config|current_setting|nextval|currval|setval|dblink|lo_import|lo_export|pg_sleep)\s*\(/i.test(normalized) ||
+        (normalized.match(/\bSELECT\b/gi) || []).length !== 1) {
+      return apiError(res, 403, 'READ_ONLY_VIOLATION', 'Only a single simple SELECT over the selected dataset is allowed');
     }
+    const relations = [...normalized.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)/gi)];
+    if (relations.length !== 1 || relations[0][1].toLowerCase() !== 'dataset') {
+      return apiError(res, 403, 'TABLE_NOT_ALLOWED', 'Queries may reference only the selected dataset');
+    }
+    const safeSql = normalized.replace(/\bFROM\s+dataset\b/i, `FROM "data_${Number(dataset_id)}"`);
 
-    // Replace generic "dataset" table reference with actual table
-    const safeSql = dataset_id
-      ? sql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${dataset_id}`)
-      : sql;
+    client = await pool.connect();
+    await client.query('BEGIN READ ONLY');
+    await client.query("SET LOCAL statement_timeout = '10000ms'");
+    await client.query('SET LOCAL idle_in_transaction_session_timeout = 15000');
+    const result = await client.query(safeSql);
+    await client.query('COMMIT');
 
-    const result = await pool.query(safeSql);
-    const rows = result.rows;
-
-    // Governance
-    writeLineage(dataset_id, 'POST /v1/query', req.apiKey, rows.length);
-    logUsage(req.apiKey, 'POST /v1/query', dataset_id || null, rows.length, 200, req);
-
+    writeLineage(dataset_id, 'POST /v1/query', req.apiKey, result.rows.length);
+    logUsage(req.apiKey, 'POST /v1/query', dataset_id, result.rows.length, 200, req);
     res.json({
-      data: rows,
-      count: rows.length,
-      meta: { dataset_id: dataset_id || null, read_only: true, api_version: 'v1' }
+      data: result.rows.slice(0, 10000),
+      count: Math.min(result.rows.length, 10000),
+      meta: { dataset_id: Number(dataset_id), read_only: true, api_version: 'v1' }
     });
   } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
     logUsage(req.apiKey, 'POST /v1/query', null, 0, 400, req);
-    if (err.message?.includes('syntax')) return apiError(res, 400, 'SQL_SYNTAX_ERROR', err.message, 'Check your SQL syntax');
-    if (err.message?.includes('does not exist')) return apiError(res, 404, 'TABLE_NOT_FOUND', err.message, 'Verify dataset_id and column names');
-    return apiError(res, 400, 'QUERY_ERROR', err.message);
+    return apiError(res, 400, 'QUERY_ERROR', 'Query failed. Check syntax and query limits.');
+  } finally {
+    client?.release();
   }
 });
 
