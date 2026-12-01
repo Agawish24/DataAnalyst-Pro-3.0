@@ -11,7 +11,7 @@ const normalizeColumnNames = (columns, maxLength = 60) => {
     const source = String(raw ?? '');
     let base = source
       .normalize('NFKD')
-      .replace(/[\\u0300-\\u036f]/g, '')
+      .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^A-Za-z0-9_]/g, '_')
       .replace(/_+/g, '_')
       .replace(/^_+|_+$/g, '')
