@@ -18,11 +18,27 @@ if (!fs.existsSync('uploads')) fs.mkdirSync('uploads');
 // ── Validate dataset ID as integer (prevents SQL injection via table names) ──
 function validateDatasetId(id) {
   const num = Number.parseInt(id, 10);
-  if (!Number.isFinite(num) || num <= 0 || String(num) !== String(id).trim()) {
+  if (!Number.isSafeInteger(num) || num <= 0 || String(num) !== String(id).trim()) {
     return null;
   }
   return num;
 }
+
+const requireDatasetAccess = async (req, res, next) => {
+  const datasetId = validateDatasetId(req.params.id);
+  if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+  try {
+    const result = await pool.query(
+      'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    req.datasetId = datasetId;
+    next();
+  } catch (err) {
+    res.status(500).json({ error: 'Unable to verify dataset access' });
+  }
+};
 
 const parseCSV = (filePath) => new Promise((resolve, reject) => {
   const rows = [];
@@ -118,7 +134,9 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id ORDER BY d.created_at DESC`
+      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id
+       WHERE d.uploaded_by=$1 OR $2='admin' ORDER BY d.created_at DESC`,
+      [req.user.id, req.user.role]
     );
     res.json(result.rows);
   } catch (err) {
@@ -127,7 +145,7 @@ router.get('/', authenticate, async (req, res) => {
 });
 
 // Get dataset details + preview
-router.get('/:id', authenticate, async (req, res) => {
+router.get('/:id', authenticate, requireDatasetAccess, async (req, res) => {
   try {
     const datasetId = validateDatasetId(req.params.id);
     if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
@@ -143,7 +161,7 @@ router.get('/:id', authenticate, async (req, res) => {
 
 // Get full data — supports both legacy (limit/offset) and paginated (page/pageSize) params
 // Alias: /preview → /data with limit 20
-router.get('/:id/preview', authenticate, async (req, res) => {
+router.get('/:id/preview', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   req.query.limit = req.query.limit || '20';
@@ -160,7 +178,7 @@ router.get('/:id/preview', authenticate, async (req, res) => {
 });
 
 // Alias: /profile → /summary (full profiling report)
-router.get('/:id/profile', authenticate, async (req, res) => {
+router.get('/:id/profile', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
@@ -174,7 +192,7 @@ router.get('/:id/profile', authenticate, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-router.get('/:id/data', authenticate, async (req, res) => {
+router.get('/:id/data', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
@@ -204,7 +222,7 @@ router.get('/:id/data', authenticate, async (req, res) => {
 });
 
 // Get statistical summary
-router.get('/:id/summary', authenticate, async (req, res) => {
+router.get('/:id/summary', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
@@ -221,7 +239,7 @@ router.get('/:id/summary', authenticate, async (req, res) => {
 });
 
 // Delete dataset
-router.delete('/:id', authenticate, async (req, res) => {
+router.delete('/:id', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
@@ -308,7 +326,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
 });
 
 // Export dataset as CSV (standard)
-router.get('/:id/export', authenticate, async (req, res) => {
+router.get('/:id/export', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
@@ -330,7 +348,7 @@ router.get('/:id/export', authenticate, async (req, res) => {
 });
 
 // Large dataset streaming export (chunked CSV for millions of rows)
-router.get('/:id/export/csv', authenticate, async (req, res) => {
+router.get('/:id/export/csv', authenticate, requireDatasetAccess, async (req, res) => {
   const datasetId = validateDatasetId(req.params.id);
   if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
   try {
