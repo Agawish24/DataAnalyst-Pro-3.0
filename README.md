@@ -697,12 +697,12 @@ If you want **all ML features working**, deploy the Python service as a second R
 | `ZOHO_CLIENT_ID` | ❌ | none | Zoho CRM OAuth |
 | `ZOHO_CLIENT_SECRET` | ❌ | none | Zoho CRM OAuth |
 | `GROQ_API_KEY` | ❌ | none | AI assistant (Groq API) |
-
----
+| `HERMES_WEBHOOK_URL` | ❌ | none | Hermes Agent error reporting webhook URL |
+| `HERMES_WEBHOOK_SECRET` | ❌ | none | Shared secret for Hermes Agent webhook auth |
+|
+|---
 
 ### Monorepo vs Separate Services
-
-This is a **monorepo** (all code in one repo). Railway handles it by:
 1. Building the frontend into `client/dist`
 2. Running the backend which serves both `/api/*` and static files
 

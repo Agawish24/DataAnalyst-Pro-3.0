@@ -57,6 +57,7 @@ const benchmarksRouter = require('./routes/benchmarks');
 const contractsRouter = require('./routes/contracts');
 const causalRouter = require('./routes/causal');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
+const { reportErrorToHermes } = require('./utils/errorReporter');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -348,5 +349,35 @@ const shutdown = async (signal) => {
 };
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+
+// Report unhandled rejections to Hermes (non-blocking, fail silently)
+process.on('unhandledRejection', (reason, promise) => {
+  reportErrorToHermes(
+    reason instanceof Error ? reason : new Error(String(reason)),
+    {
+      service: 'dataanalyst-pro-backend',
+      environment: process.env.NODE_ENV || 'production',
+      route: 'unhandled-rejection',
+      method: 'unknown',
+      statusCode: 500,
+    }
+  ).catch(() => {}); // Never crash on reporting failure
+});
+
+// Client-side error forwarding endpoint
+app.post('/api/client-errors', express.json({ limit: '50kb' }), (req, res) => {
+  const { message, stack, route, timestamp, userAgent, service = 'dataanalyst-pro-frontend' } = req.body || {};
+  reportErrorToHermes(
+    new Error(message || 'Frontend error'),
+    {
+      service,
+      environment: process.env.NODE_ENV || 'production',
+      route: route || 'unknown',
+      method: 'CLIENT',
+      statusCode: 0,
+    }
+  );
+  res.json({ status: 'received' });
+});
 
 module.exports = app;
