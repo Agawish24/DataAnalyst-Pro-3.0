@@ -31,6 +31,17 @@ test('does not mistake comment markers inside strings for comments', () => {
   assert.equal(validateReadOnlySql('SELECT 1 /* comment */').ok, false);
 });
 
+test('restricts FROM and JOIN targets to the selected dataset alias', () => {
+  assert.equal(validateReadOnlySql('SELECT * FROM dataset').ok, true);
+  assert.equal(validateReadOnlySql('SELECT * FROM dataset JOIN dataset d ON true').ok, true);
+  for (const sql of [
+    'SELECT * FROM users',
+    'SELECT * FROM dataset JOIN api_keys ON true',
+    'SELECT * FROM (SELECT * FROM dataset) q',
+    'SELECT * FROM public.dataset',
+  ]) assert.equal(validateReadOnlySql(sql).ok, false, sql);
+});
+
 test('rejects privileged PostgreSQL functions even inside SELECT', () => {
   for (const sql of [
     "SELECT pg_read_file('/etc/passwd')",
