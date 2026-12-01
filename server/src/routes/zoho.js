@@ -1,7 +1,8 @@
 const express = require('express');
 const https = require('https');
 const pool = require('../db/pool');
-const { authenticate, JWT_SECRET } = require('../middleware/auth');\nconst jwt = require('jsonwebtoken');
+const { authenticate, JWT_SECRET } = require('../middleware/auth');
+const jwt = require('jsonwebtoken');
 
 const router = express.Router();
 
@@ -115,34 +116,24 @@ router.get('/status', authenticate, async (req, res) => {
 
 // ── GET /api/zoho/connect — redirect user to Zoho OAuth ───────────────────
 router.get('/connect', authenticate, (req, res) => {
-  if (!CLIENT_ID || !CLIENT_SECRET) return res.status(503).json({ error: 'Zoho OAuth is not configured' });
+  if (!CLIENT_ID || !CLIENT_SECRET || !process.env.ZOHO_REDIRECT_URI) return res.status(503).json({ error: 'Zoho OAuth is not configured' });
   const redirectUri = process.env.ZOHO_REDIRECT_URI;
-  if (!redirectUri) return res.status(503).json({ error: 'ZOHO_REDIRECT_URI must be configured' });
   const state = jwt.sign({ userId: req.user.id, redirectUri }, JWT_SECRET, { expiresIn: '10m', issuer: 'dataanalyst-pro', audience: 'zoho-oauth' });
   const params = new URLSearchParams({ response_type: 'code', client_id: CLIENT_ID, redirect_uri: redirectUri, access_type: 'offline', state });
   res.redirect(`https://accounts.zoho.com/oauth/v2/auth?${params}`);
 });
 
-// ── GET /api/zoho/callback — handle Zoho redirect ─────────────────────────
+// Signed short-lived state prevents CSRF and account substitution.
 router.get('/callback', async (req, res) => {
   try {
     const { code, state, error } = req.query;
-    if (error) return res.redirect(`/zoho// OAuth callback validates a signed, short-lived state token to prevent CSRF and account substitution.
-router.get('/callback', async (req, res) => {
-  try {
-    const { code, state, error } = req.query;
-    if (error) return res.redirect('/zoho?error=oauth_denied');
-    if (!code || !state) return res.redirect('/zoho?error=missing_params');
+    if (error || !code || !state) return res.redirect('/zoho?error=oauth_failed');
     let decoded;
     try { decoded = jwt.verify(state, JWT_SECRET, { issuer: 'dataanalyst-pro', audience: 'zoho-oauth' }); }
     catch { return res.redirect('/zoho?error=invalid_state'); }
     const { userId, redirectUri } = decoded;
-    if (!Number.isSafeInteger(userId) || !redirectUri || redirectUri !== process.env.ZOHO_REDIRECT_URI) {
-      return res.redirect('/zoho?error=invalid_state');
-    }
-    const tokenRes = await httpsPost('https://accounts.zoho.com/oauth/v2/token', {
-      grant_type: 'authorization_code', client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uri: redirectUri, code,
-    });
+    if (!Number.isSafeInteger(userId) || redirectUri !== process.env.ZOHO_REDIRECT_URI) return res.redirect('/zoho?error=invalid_state');
+    const tokenRes = await httpsPost('https://accounts.zoho.com/oauth/v2/token', { grant_type: 'authorization_code', client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uri: redirectUri, code });
     const t = tokenRes.body;
     if (!t.access_token || !t.refresh_token) return res.redirect('/zoho?error=token_exchange_failed');
     const expiresAt = Date.now() + (t.expires_in || 3600) * 1000;
@@ -152,8 +143,8 @@ router.get('/callback', async (req, res) => {
       ON CONFLICT (user_id) DO UPDATE SET access_token=$2, refresh_token=$3, api_domain=$4, expires_at=$5, scope=$6, updated_at=NOW()
     `, [userId, t.access_token, t.refresh_token, t.api_domain || 'https://www.zohoapis.com', expiresAt, t.scope || SCOPES]);
     res.redirect('/zoho?connected=1');
-  } catch (e) {
-    console.error('[zoho callback] token exchange or persistence failed');
+  } catch {
+    console.error('[zoho callback] failed');
     res.redirect('/zoho?error=callback_failed');
   }
 });
