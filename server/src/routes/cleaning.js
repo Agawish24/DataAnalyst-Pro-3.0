@@ -7,7 +7,9 @@ const {
   labelEncode, cleanText, validateConstraint, getDataQuality,
 } = require('../helpers/dataClean');
 
-const router = express.Router();\n\nconst requireDatasetOwner = async (req, res, next) => {
+const router = express.Router();
+
+const requireDatasetOwner = async (req, res, next) => {
   try {
     if (!/^[1-9]\\d*$/.test(String(req.params.datasetId))) return res.status(400).json({ error: 'Invalid dataset ID' });
     const r = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [req.params.datasetId]);
