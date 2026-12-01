@@ -54,12 +54,14 @@ import DataContracts from './pages/DataContracts';
 import CausalInference from './pages/CausalInference';
 
 const PrivateRoute = ({ children }) => {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) return <div role="status" className="auth-loading">Restoring session...</div>;
   return user ? children : <Navigate to="/login" replace />;
 };
 
 const AdminRoute = ({ children }) => {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) return <div role="status" className="auth-loading">Restoring session...</div>;
   if (!user) return <Navigate to="/login" replace />;
   if (user.role !== 'admin') return <Navigate to="/dashboard" replace />;
   return children;
