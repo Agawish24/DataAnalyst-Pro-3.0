@@ -8,6 +8,7 @@ const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { getDataQuality } = require('../helpers/dataClean');
 const { computeFullSummary, computeCorrelationMatrix } = require('../helpers/statsHelper');
+const { normalizeColumnNames, quoteIdentifier } = require('../utils/sqlIdentifiers');
 
 const router = express.Router();
 const upload = multer({ dest: 'uploads/', limits: { fileSize: 50 * 1024 * 1024 } });
@@ -267,10 +268,11 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     if (!rows.length) return res.status(400).json({ error: 'Sheet is empty or not accessible. Make sure it is publicly shared.' });
 
     const cols = Object.keys(rows[0]);
-    const schema = cols.map(col => {
+    const safeCols = normalizeColumnNames(cols);
+    const schema = cols.map((col, index) => {
       const vals = rows.slice(0, 100).map(r => r[col]).filter(v => v !== '' && v != null);
       const nums = vals.filter(v => !isNaN(Number(v)));
-      return { name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text' };
+      return { name: safeCols[index], original_name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text' };
     });
 
     const finalName = dsName || (sheetMatch ? 'Google Sheet Import' : `CSV: ${csvUrl.split('/').pop().split('?')[0]}`);
@@ -280,14 +282,13 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     );
     const dataset = result.rows[0];
     const tableName = `data_${dataset.id}`;
-    const safeCols = cols.map(c => c.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1').substring(0, 60).toLowerCase());
     const colDefs = safeCols.map((c, i) => `"${c}" ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
     await pool.query(`CREATE TABLE IF NOT EXISTS "${tableName}" (row_index SERIAL, ${colDefs})`);
 
     const batchSize = 200;
     for (let i = 0; i < rows.length; i += batchSize) {
       const batch = rows.slice(i, i + batchSize);
-      const valPH = batch.map((_, bi) => `(${safeCols.map((_, ci) => `$${bi * safeCols.length + ci + 1}`).join(',')})`).join(',');
+      const valPH = batch.map((_, bi) => `(${safeCols.map((_, ci) => `${bi * safeCols.length + ci + 1}`).join(',')})`).join(',');
       const flat = batch.flatMap(row => cols.map((c, ci) => {
         const v = row[c];
         return schema[ci].type === 'numeric' ? (isNaN(Number(v)) ? null : Number(v)) : (v ?? null);
