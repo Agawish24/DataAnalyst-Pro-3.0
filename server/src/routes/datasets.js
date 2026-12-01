@@ -9,7 +9,18 @@ const { authenticate } = require('../middleware/auth');
 const { getDataQuality } = require('../helpers/dataClean');
 const { computeFullSummary, computeCorrelationMatrix } = require('../helpers/statsHelper');
 
-const router = express.Router();
+const router = express.Router();\n\nconst datasetAccess = async (req, res, next) => {
+  try {
+    if (!/^[1-9]\\d*$/.test(String(req.params.id))) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const r = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [req.params.id]);
+    if (!r.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(r.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
+    req.dataset = r.rows[0];
+    next();
+  } catch { res.status(500).json({ error: 'Dataset access check failed' }); }
+};
+
+
 const upload = multer({ dest: 'uploads/', limits: { fileSize: 50 * 1024 * 1024 } });
 
 if (!fs.existsSync('uploads')) fs.mkdirSync('uploads');
@@ -73,7 +84,7 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       // Create per-dataset data table inside the same transaction
       const tableName = `data_${dataset.id}`;
       const cols = Object.keys(rows[0]);
-      const colDefs = cols.map(c => `"${c.replace(/"/g,'')}" TEXT`).join(', ');
+      const normalizedCols = cols.map((c, i) => { const n = String(c).replace(/[^a-zA-Z0-9_]/g, '_').replace(/^([0-9])/, '_$1').slice(0, 63) || `column_${i+1}`; return n; });\n      if (new Set(normalizedCols).size !== normalizedCols.length || normalizedCols.some(c => c.toLowerCase() === 'row_index')) throw new Error('Invalid or duplicate column names');\n      const colDefs = normalizedCols.map(c => `"${c.replace(/"/g,'""')}" TEXT`).join(', ');
       await client.query(`CREATE TABLE IF NOT EXISTS ${tableName} (row_index SERIAL, ${colDefs})`);
 
       // Insert in batches of 500 rows
@@ -82,7 +93,7 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
         const batch = rows.slice(i, i + batchSize);
         const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
         const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-        await client.query(`INSERT INTO ${tableName} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${vals}`, params);
+        await client.query(`INSERT INTO ${tableName} (${normalizedCols.map(c=>`"${c.replace(/"/g,'""')}"`).join(',')}) VALUES ${vals}`, params);
       }
 
       await client.query('COMMIT');
@@ -106,7 +117,7 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id ORDER BY d.created_at DESC`
+      `SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by = u.id WHERE d.uploaded_by=$1 OR $2='admin' ORDER BY d.created_at DESC`
     );
     res.json(result.rows);
   } catch (err) {
@@ -115,7 +126,7 @@ router.get('/', authenticate, async (req, res) => {
 });
 
 // Get dataset details + preview
-router.get('/:id', authenticate, async (req, res) => {
+router.get('/:id', authenticate, datasetAccess, async (req, res) => {
   try {
     const dataset = await pool.query('SELECT d.*, u.name as uploader_name FROM datasets d LEFT JOIN users u ON d.uploaded_by=u.id WHERE d.id=$1', [req.params.id]);
     if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -129,7 +140,7 @@ router.get('/:id', authenticate, async (req, res) => {
 
 // Get full data — supports both legacy (limit/offset) and paginated (page/pageSize) params
 // Alias: /preview → /data with limit 20
-router.get('/:id/preview', authenticate, async (req, res) => {
+router.get('/:id/preview', authenticate, datasetAccess, async (req, res) => {
   req.query.limit = req.query.limit || '20';
   req.query.offset = '0';
   try {
@@ -144,7 +155,7 @@ router.get('/:id/preview', authenticate, async (req, res) => {
 });
 
 // Alias: /profile → /summary (full profiling report)
-router.get('/:id/profile', authenticate, async (req, res) => {
+router.get('/:id/profile', authenticate, datasetAccess, async (req, res) => {
   try {
     const tableName = `data_${req.params.id}`;
     const data = await pool.query(`SELECT * FROM ${tableName} LIMIT 5000`);
@@ -156,7 +167,7 @@ router.get('/:id/profile', authenticate, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-router.get('/:id/data', authenticate, async (req, res) => {
+router.get('/:id/data', authenticate, datasetAccess, async (req, res) => {
   try {
     const tableName = `data_${req.params.id}`;
     const count = await pool.query(`SELECT COUNT(*) FROM ${tableName}`);
@@ -184,7 +195,7 @@ router.get('/:id/data', authenticate, async (req, res) => {
 });
 
 // Get statistical summary
-router.get('/:id/summary', authenticate, async (req, res) => {
+router.get('/:id/summary', authenticate, datasetAccess, async (req, res) => {
   try {
     const tableName = `data_${req.params.id}`;
     const data = await pool.query(`SELECT * FROM ${tableName} LIMIT 5000`);
@@ -199,7 +210,7 @@ router.get('/:id/summary', authenticate, async (req, res) => {
 });
 
 // Delete dataset
-router.delete('/:id', authenticate, async (req, res) => {
+router.delete('/:id', authenticate, datasetAccess, async (req, res) => {
   try {
     const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
@@ -284,7 +295,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
 });
 
 // Export dataset as CSV (standard)
-router.get('/:id/export', authenticate, async (req, res) => {
+router.get('/:id/export', authenticate, datasetAccess, async (req, res) => {
   try {
     const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
@@ -304,7 +315,7 @@ router.get('/:id/export', authenticate, async (req, res) => {
 });
 
 // Large dataset streaming export (chunked CSV for millions of rows)
-router.get('/:id/export/csv', authenticate, async (req, res) => {
+router.get('/:id/export/csv', authenticate, datasetAccess, async (req, res) => {
   try {
     const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
