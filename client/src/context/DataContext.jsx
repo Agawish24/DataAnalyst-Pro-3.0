@@ -10,6 +10,7 @@ export const DataProvider = ({ children }) => {
   const [loading, setLoading] = useState(false);
   const fetchingRef = useRef(false);
   const shownErrorRef = useRef(false);
+  const selectionRequestRef = useRef(0);
 
   const fetchDatasets = useCallback(async () => {
     if (fetchingRef.current) return;
@@ -34,7 +35,7 @@ export const DataProvider = ({ children }) => {
     const formData = new FormData();
     formData.append('file', file);
     if (name) formData.append('name', name);
-    const res = await api.post('/datasets/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+    const res = await api.post('/datasets/upload', formData);
     setDatasets(prev => [res.data, ...prev]);
     return res.data;
   };
@@ -46,13 +47,16 @@ export const DataProvider = ({ children }) => {
   };
 
   const selectDataset = async (dataset) => {
+    const requestId = ++selectionRequestRef.current;
     const id = typeof dataset === 'number' ? dataset : dataset?.id;
     if (!id) { setActiveDataset(null); return; }
     try {
       const res = await api.get(`/datasets/${id}`);
-      setActiveDataset(res.data);
+      if (requestId === selectionRequestRef.current) setActiveDataset(res.data);
     } catch {
-      setActiveDataset(typeof dataset === 'object' ? dataset : null);
+      if (requestId === selectionRequestRef.current) {
+        setActiveDataset(typeof dataset === 'object' ? dataset : null);
+      }
     }
   };
 
