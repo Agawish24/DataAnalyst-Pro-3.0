@@ -25,5 +25,7 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: Install server dependencies
         run: npm ci
+      - name: Syntax-check backend JavaScript
+        run: find src -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Run server tests
         run: npm test
