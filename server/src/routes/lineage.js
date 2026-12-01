@@ -118,7 +118,7 @@ router.get('/datasets', authenticate, async (req, res) => {
 router.get('/:datasetId', authenticate, async (req, res) => {
   try {
     const dsId = req.params.datasetId;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [dsId, req.user.id, req.user.role]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const lineage = { dataset: ds.rows[0], nodes: [], edges: [], columns: [], auditTrail: [] };
@@ -241,7 +241,7 @@ router.get('/:datasetId/impact', authenticate, async (req, res) => {
     const dsId = req.params.datasetId;
     const targetCol = req.query.column || null;
 
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [dsId, req.user.id, req.user.role]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const schema = ds.rows[0].schema || [];
@@ -305,7 +305,7 @@ router.get('/:datasetId/impact', authenticate, async (req, res) => {
 router.get('/:datasetId/governance', authenticate, async (req, res) => {
   try {
     const dsId = req.params.datasetId;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [dsId, req.user.id, req.user.role]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const schema = ds.rows[0].schema || [];
@@ -477,7 +477,7 @@ router.get('/graph/all', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/', authenticate, async (req, res) => {
   try {
-    const datasets = await pool.query('SELECT id, name, row_count, created_at FROM datasets ORDER BY name');
+    const datasets = await pool.query('SELECT id, name, row_count, created_at FROM datasets WHERE uploaded_by=$1 OR $2=\'admin\' ORDER BY name', [req.user.id, req.user.role]);
     res.json(datasets.rows.map(d => ({ ...d, lineageEdges: 0, hasLineage: false })));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

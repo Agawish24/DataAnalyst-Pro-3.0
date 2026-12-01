@@ -105,6 +105,11 @@ const evaluateRule = async (rule, datasetId) => {
   const { threshold_value, agg_fn = 'AVG' } = rule;
   if (!metric_col || !operator || threshold_value === undefined || threshold_value === null) return null;
 
+  // Allowlist aggregation functions to prevent SQL injection
+  const ALLOWED_AGG_FNS = ['AVG', 'SUM', 'MIN', 'MAX', 'COUNT'];
+  const aggUpper = String(agg_fn).toUpperCase();
+  if (!ALLOWED_AGG_FNS.includes(aggUpper)) return null;
+
   // Validate metric_col against dataset schema to prevent SQL injection
   const dsCheck = await pool.query(
     `SELECT schema FROM datasets WHERE id=$1`,
@@ -118,7 +123,7 @@ const evaluateRule = async (rule, datasetId) => {
   if (!validCols.includes(metric_col)) return null;
 
   const col = `"${metric_col.replace(/"/g, '""')}"`;
-  const query = `SELECT ${agg_fn}(${col}::numeric) as val FROM data_${datasetId}`;
+  const query = `SELECT ${aggUpper}(${col}::numeric) as val FROM data_${datasetId}`;
 
   const agg = await pool.query(query).catch(() => null);
   const currentValue = parseFloat(agg?.rows[0]?.val ?? 0);

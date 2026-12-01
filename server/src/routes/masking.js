@@ -57,7 +57,9 @@ router.get('/rules', authenticate, async (req, res) => {
     const r = await pool.query(
       `SELECT mr.*, d.name as dataset_name FROM masking_rules mr
        LEFT JOIN datasets d ON mr.dataset_id = d.id
-       ORDER BY mr.created_at DESC`
+       WHERE mr.created_by=$1 OR $2='admin'
+       ORDER BY mr.created_at DESC`,
+      [req.user.id, req.user.role]
     );
     res.json(r.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -65,6 +67,11 @@ router.get('/rules', authenticate, async (req, res) => {
 
 router.get('/:datasetId', authenticate, async (req, res) => {
   try {
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const r = await pool.query('SELECT * FROM masking_rules WHERE dataset_id=$1 ORDER BY created_at', [req.params.datasetId]);
     res.json(r.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -72,6 +79,11 @@ router.get('/:datasetId', authenticate, async (req, res) => {
 
 router.post('/:datasetId', authenticate, async (req, res) => {
   try {
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const { column_name, mask_type, mask_config = {} } = req.body;
     if (!column_name || !mask_type) return res.status(400).json({ error: 'column_name and mask_type required' });
     const validTypes = ['email','phone','credit_card','name','partial','hash','redact','nullify','range'];
@@ -84,6 +96,11 @@ router.post('/:datasetId', authenticate, async (req, res) => {
 
 router.post('/:datasetId/preview', authenticate, async (req, res) => {
   try {
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const rules = await pool.query('SELECT * FROM masking_rules WHERE dataset_id=$1', [req.params.datasetId]);
     const data = await pool.query(`SELECT * FROM data_${req.params.datasetId} LIMIT 10`);
     const maskedRows = data.rows.map(row => {

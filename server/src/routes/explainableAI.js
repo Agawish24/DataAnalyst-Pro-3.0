@@ -12,7 +12,10 @@ router.post('/:datasetId/explain', authenticate, async (req, res) => {
 
     const [dataResult, metaResult] = await Promise.all([
       pool.query(`SELECT * FROM data_${req.params.datasetId} LIMIT 3000`),
-      pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]),
+      pool.query(
+        `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [req.params.datasetId, req.user.id, req.user.role]
+      ),
     ]);
 
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });

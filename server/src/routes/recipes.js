@@ -73,7 +73,13 @@ router.post('/:id/apply/:datasetId', authenticate, async (req, res) => {
     if (!recipe.rows.length) return res.status(404).json({ error: 'Recipe not found' });
     const steps = recipe.rows[0].steps || [];
 
-    const data = await pool.query(`SELECT * FROM data_${req.params.datasetId} LIMIT 10000`);
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+
+    const data = await pool.query(`SELECT * FROM data_${req.params.datasetId}`);
     let rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     const before = rows.length;
 

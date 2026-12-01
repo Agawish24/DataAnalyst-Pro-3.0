@@ -190,6 +190,11 @@ router.post('/:datasetId/root-cause', authenticate, async (req, res) => {
 
 router.get('/:datasetId/summary', authenticate, async (req, res) => {
   try {
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const rows = await getDatasetRows(req.params.datasetId, 5000);
     const { computeFullSummary } = require('../helpers/statsHelper');
     const { getDataQuality } = require('../helpers/dataClean');
@@ -201,6 +206,11 @@ router.get('/:datasetId/summary', authenticate, async (req, res) => {
 
 router.get('/:datasetId/correlation', authenticate, async (req, res) => {
   try {
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const rows = await getDatasetRows(req.params.datasetId, 5000);
     const { computeCorrelationMatrix } = require('../helpers/statsHelper');
     const correlation = computeCorrelationMatrix(rows);

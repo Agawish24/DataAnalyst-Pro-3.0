@@ -157,7 +157,7 @@ const generateJoinRecommendations = (datasets, sharedCols) => {
 
 const buildGraph = async (req, res) => {
   try {
-    const dsResult = await pool.query('SELECT id, name, schema, row_count FROM datasets ORDER BY created_at DESC LIMIT 20');
+    const dsResult = await pool.query('SELECT id, name, schema, row_count FROM datasets WHERE uploaded_by=$1 OR $2=\'admin\' ORDER BY created_at DESC LIMIT 20', [req.user.id, req.user.role]);
     const datasets = dsResult.rows;
 
     const nodes = [];
@@ -285,8 +285,8 @@ router.get('/nodes', authenticate, buildGraph);
 router.get('/relationships/:id1/:id2', authenticate, async (req, res) => {
   try {
     const [ds1, ds2] = await Promise.all([
-      pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id1]),
-      pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.id2]),
+      pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [req.params.id1, req.user.id, req.user.role]),
+      pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [req.params.id2, req.user.id, req.user.role]),
     ]);
     if (!ds1.rows.length || !ds2.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const schema1 = Array.isArray(ds1.rows[0].schema) ? ds1.rows[0].schema : [];
@@ -310,7 +310,7 @@ router.get('/relationships/:id1/:id2', authenticate, async (req, res) => {
 router.get('/entity/:colName', authenticate, async (req, res) => {
   try {
     const col = req.params.colName.toLowerCase();
-    const datasets = await pool.query('SELECT id, name, schema, row_count FROM datasets');
+    const datasets = await pool.query('SELECT id, name, schema, row_count FROM datasets WHERE uploaded_by=$1 OR $2=\'admin\'', [req.user.id, req.user.role]);
     const found = [];
     for (const ds of datasets.rows) {
       const schema = Array.isArray(ds.schema) ? ds.schema : [];

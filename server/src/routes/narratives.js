@@ -188,7 +188,10 @@ router.get('/', authenticate, async (req, res) => {
 
 router.post('/:datasetId', authenticate, async (req, res) => {
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]);
+    const ds = await pool.query(
+      `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const dataset = ds.rows[0];

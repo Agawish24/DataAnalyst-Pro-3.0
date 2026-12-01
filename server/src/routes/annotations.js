@@ -9,6 +9,12 @@ router.get('/', authenticate, async (req, res) => {
   const { dataset_id, target_type, target_ref } = req.query;
   if (!dataset_id) return res.json([]);
   try {
+    // Verify dataset ownership
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [dataset_id, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     let q = `SELECT a.*, u.name as author_name FROM annotations a JOIN users u ON a.user_id = u.id WHERE a.dataset_id = $1`;
     const params = [dataset_id];
     if (target_type) { q += ` AND a.annotation_type = $${params.length + 1}`; params.push(target_type); }
@@ -25,6 +31,12 @@ router.post('/', authenticate, async (req, res) => {
   if (!dataset_id) return res.status(400).json({ error: 'dataset_id required' });
   if (!content) return res.status(400).json({ error: 'content required' });
   try {
+    // Verify dataset ownership
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [dataset_id, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const r = await pool.query(
       `INSERT INTO annotations (dataset_id, annotation_type, column_name, content, user_id) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
       [dataset_id, target_type || 'dataset', target_ref || null, content, req.user.id]
@@ -40,6 +52,12 @@ router.post('/', authenticate, async (req, res) => {
 
 router.get('/:datasetId', authenticate, async (req, res) => {
   try {
+    // Verify dataset ownership
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const { target_type, target_ref } = req.query;
     let q = `SELECT a.*, u.name as author_name
              FROM annotations a

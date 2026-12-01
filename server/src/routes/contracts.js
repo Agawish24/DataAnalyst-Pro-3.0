@@ -60,6 +60,13 @@ router.post('/:id/validate', authenticate, async (req, res) => {
     const targetId = dataset_id || c.dataset_id;
     if (!targetId) return res.status(400).json({ error: 'No dataset specified' });
 
+    // Verify dataset ownership
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [targetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+
     const [dataResult, metaResult] = await Promise.all([
       pool.query(`SELECT * FROM data_${targetId} LIMIT 10000`),
       pool.query('SELECT * FROM datasets WHERE id=$1', [targetId]),

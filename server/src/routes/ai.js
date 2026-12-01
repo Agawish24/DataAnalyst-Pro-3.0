@@ -95,7 +95,10 @@ const handleAIQueryCore = async (req, res) => {
     if (!naturalLanguage) return res.status(400).json({ error: 'Natural language query required' });
     if (!datasetId) return res.status(400).json({ error: 'Dataset ID required' });
 
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
+    const ds = await pool.query(
+      `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const dataset = ds.rows[0];
@@ -148,7 +151,10 @@ router.get('/history', authenticate, async (req, res) => {
 // Get suggestions for a dataset
 router.get('/suggestions/:datasetId', authenticate, async (req, res) => {
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]);
+    const ds = await pool.query(
+      `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
     const schema = ds.rows[0].schema || [];
     const numCols = schema.filter(c => c.type === 'numeric').map(c => c.name);
