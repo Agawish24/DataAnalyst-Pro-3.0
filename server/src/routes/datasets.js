@@ -6,20 +6,13 @@ const fs = require('fs');
 const path = require('path');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { requireDatasetOwner } = require('../middleware/datasetAccess');
 const { getDataQuality } = require('../helpers/dataClean');
 const { computeFullSummary, computeCorrelationMatrix } = require('../helpers/statsHelper');
 
 const router = express.Router();
 
-const datasetAccess = async (req, res, next) => {
-  try {
-    if (!/^[1-9]\\d*$/.test(String(req.params.id))) return res.status(400).json({ error: 'Invalid dataset ID' });
-    const r = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [req.params.id]);
-    if (!r.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    if (req.user.role !== 'admin' && String(r.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
-    next();
-  } catch { res.status(500).json({ error: 'Dataset access check failed' }); }
-}
+const datasetAccess = requireDatasetOwner('id');
 
 const upload = multer({ dest: 'uploads/', limits: { fileSize: 50 * 1024 * 1024 } });
 
