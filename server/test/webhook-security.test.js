@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isPublicAddress, parseWebhookUrl } = require('../src/utils/webhookSecurity');
+const { isPublicAddress, parseWebhookUrl, resolvePublicWebhookTarget } = require('../src/utils/webhookSecurity');
 
 test('accepts public IP addresses', () => {
   assert.equal(isPublicAddress('8.8.8.8', 4), true);
@@ -23,7 +23,20 @@ test('requires HTTPS and rejects credentialed or local host URLs', () => {
     'https://localhost/hook',
     'https://service.local/hook',
     'https://127.0.0.1/hook',
+    'https://[::1]/hook',
     'not a url',
   ]) assert.throws(() => parseWebhookUrl(value));
   assert.equal(parseWebhookUrl('https://hooks.example.net/path').hostname, 'hooks.example.net');
+});
+
+test('rejects loopback IP literals before dispatch', async () => {
+  await assert.rejects(resolvePublicWebhookTarget('https://127.0.0.1/hook'));
+  await assert.rejects(resolvePublicWebhookTarget('https://[::1]/hook'));
+});
+
+test('pins a public IP literal to the validated HTTPS agent', async () => {
+  const target = await resolvePublicWebhookTarget('https://8.8.8.8/hook');
+  assert.equal(target.url, 'https://8.8.8.8/hook');
+  assert.equal(typeof target.agent.lookup, 'function');
+  target.agent.destroy();
 });
