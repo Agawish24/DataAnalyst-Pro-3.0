@@ -90,6 +90,20 @@ const trimStrings = (rows) =>
     Object.entries(row).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
   ));
 
+// Compute a quantile using linear interpolation (type 7, same as R default / numpy default).
+// Expects `sorted` to be already sorted in ascending order. `q` must be in [0, 1].
+// Returns null for empty input; returns the single element for n === 1.
+const quantile = (sorted, q) => {
+  const n = sorted.length;
+  if (n === 0) return null;
+  if (n === 1) return sorted[0];
+  const pos = q * (n - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] * (hi - pos) + sorted[hi] * (pos - lo);
+};
+
 const renameColumns = (rows, mapping) =>
   rows.map(row => Object.fromEntries(
     Object.entries(row).map(([k, v]) => [mapping[k] || k, v])
