@@ -113,7 +113,7 @@ const validateReadOnlySql = (input) => {
     return { ok: false, error: 'Queries may only read the selected dataset using FROM dataset or JOIN dataset' };
   }
   if (/\bINTO\b/i.test(normalized)) return { ok: false, error: 'SELECT INTO is not allowed' };
-  if (/\b(?:pg_read_file|pg_read_binary_file|pg_ls_dir|lo_import|lo_export|dblink|pg_notify|pg_advisory_lock|pg_try_advisory_lock|set_config|setval)\s*\(/i.test(normalized)) {
+  if (/\b(?:pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_ls_logdir|pg_ls_waldir|lo_import|lo_export|dblink|pg_notify|pg_sleep|pg_advisory_lock|pg_try_advisory_lock|pg_advisory_xact_lock|pg_try_advisory_xact_lock|pg_cancel_backend|pg_terminate_backend|pg_reload_conf|pg_rotate_logfile|set_config|setval)\s*\(/i.test(normalized)) {
     return { ok: false, error: 'Privileged or side-effecting database functions are not allowed' };
   }
   if (/\bFOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b/i.test(normalized)) {
