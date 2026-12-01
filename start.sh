@@ -29,8 +29,7 @@ echo "[start.sh] Waiting for Python service to be ready (up to 60s)..."
 PYTHON_READY=0
 for i in $(seq 1 60); do
   if ! kill -0 $PYTHON_PID 2>/dev/null; then
-    echo "[start.sh] ERROR: Python process died before becoming ready."
-    exit 1
+      echo "[start.sh] WARNING: Python process died before becoming ready. ML features will return 503."
   fi
   if python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)" > /dev/null 2>&1; then
     echo "[start.sh] Python service ready after ${i}s."
