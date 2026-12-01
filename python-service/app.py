@@ -122,7 +122,10 @@ def regression():
         X = df_clean[features]
         y = df_clean[target]
 
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+        class_counts = np.bincount(y)
+        if len(class_counts) < 2 or class_counts.min() < 2:
+            return jsonify({'error': 'Each target class must contain at least 2 complete rows'}), 400
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
         scaler = StandardScaler()
         X_train_s = scaler.fit_transform(X_train)
         X_test_s = scaler.transform(X_test)
@@ -169,7 +172,10 @@ def clustering():
         if not ok:
             return jsonify({'error': err}), 400
         features = body.get('features', [])
-        n_clusters = int(body.get('n_clusters', 3))
+        try:
+            n_clusters = int(body.get('n_clusters', 3))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'n_clusters must be an integer'}), 400
         algorithm = body.get('algorithm', 'kmeans')
 
         if not features:
@@ -187,6 +193,14 @@ def clustering():
             return jsonify({'error': 'algorithm must be kmeans or dbscan'}), 400
         if algorithm == 'kmeans' and not 2 <= n_clusters <= 50:
             return jsonify({'error': 'n_clusters must be between 2 and 50'}), 400
+        if algorithm == 'dbscan':
+            try:
+                eps = float(body.get('eps', 0.5))
+                min_samples = int(body.get('min_samples', 5))
+            except (TypeError, ValueError):
+                return jsonify({'error': 'eps must be numeric and min_samples must be an integer'}), 400
+            if not np.isfinite(eps) or eps <= 0 or not 1 <= min_samples <= 1000:
+                return jsonify({'error': 'eps must be positive and min_samples must be between 1 and 1000'}), 400
         df_clean = df[features].replace([np.inf, -np.inf], np.nan).dropna()
         if len(df_clean) < 2 or (algorithm == 'kmeans' and n_clusters > len(df_clean)):
             return jsonify({'error': 'Insufficient complete rows for the requested clustering configuration'}), 400
@@ -194,7 +208,7 @@ def clustering():
         X = scaler.fit_transform(df_clean)
 
         if algorithm == 'dbscan':
-            model = DBSCAN(eps=body.get('eps', 0.5), min_samples=body.get('min_samples', 5))
+            model = DBSCAN(eps=eps, min_samples=min_samples)
         else:
             model = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
 
@@ -340,7 +354,17 @@ def outliers():
         if not features:
             features = list(df.select_dtypes(include=[np.number]).columns)
 
-        df_clean = df[features].dropna()
+        if not isinstance(features, list) or not features or any(not isinstance(c, str) for c in features):
+            return jsonify({'error': 'features must be a non-empty list of column names'}), 400
+        missing = [c for c in features if c not in df.columns]
+        if missing:
+            return jsonify({'error': 'Feature columns not found: ' + ', '.join(missing)}), 400
+        non_numeric = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric:
+            return jsonify({'error': 'Outlier detection requires numeric features: ' + ', '.join(non_numeric)}), 400
+        df_clean = df[features].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 5:
+            return jsonify({'error': 'At least 5 complete rows are required for outlier detection'}), 400
         scaler = StandardScaler()
         X = scaler.fit_transform(df_clean)
 
