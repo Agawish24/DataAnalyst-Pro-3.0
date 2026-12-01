@@ -305,7 +305,8 @@ router.get('/:id/export', authenticate, datasetAccess, async (req, res) => {
     const cols = Object.keys(rows[0]);
     const header = cols.join(',');
     const lines = rows.map(r => cols.map(c => { const v = String(r[c] ?? ''); return v.includes(',') || v.includes('"') ? `"${v.replace(/"/g,'""')}"` : v; }).join(','));
-    const csv = [header, ...lines].join('\n');
+    const csv = [header, ...lines].join('
+');
     const { logAction } = require('../utils/auditLog');
     logAction({ userId: req.user.id, action: 'export_csv', resourceType: 'dataset', resourceId: req.params.id, meta: { name: ds.rows[0].name, rows: rows.length }, ipAddress: req.ip });
     res.setHeader('Content-Type', 'text/csv');
@@ -326,7 +327,8 @@ router.get('/:id/export/csv', authenticate, datasetAccess, async (req, res) => {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', `attachment; filename="${dataset.name.replace(/[^a-zA-Z0-9_]/g, '_')}.csv"`);
 
-    res.write(cols.map(c => `"${c}"`).join(',') + '\n');
+    res.write(cols.map(c => `"${c}"`).join(',') + '
+');
 
     const CHUNK = 10000;
     let offset = 0;
@@ -338,9 +340,11 @@ router.get('/:id/export/csv', authenticate, datasetAccess, async (req, res) => {
         const line = cols.map(c => {
           const v = row[c] ?? '';
           const s = String(v);
-          return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+          return s.includes(',') || s.includes('"') || s.includes('
+') ? `"${s.replace(/"/g, '""')}"` : s;
         }).join(',');
-        res.write(line + '\n');
+        res.write(line + '
+');
       }
       offset += CHUNK;
       if (chunk.rows.length < CHUNK) done = true;
