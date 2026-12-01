@@ -14,11 +14,15 @@ async function seed() {
 
     console.log('Seeded: demo@dataanalyst.com / demo123');
     console.log('Seeded: analyst@dataanalyst.com / analyst123');
-    process.exit(0);
+    return { success: true, users: ['demo@dataanalyst.com', 'analyst@dataanalyst.com'] };
   } catch (err) {
     console.error('Seed error:', err.message);
-    process.exit(1);
+    throw err;
   }
 }
 
-seed();
+if (require.main === module) {
+  seed().then(() => process.exit(0)).catch(err => { console.error('Seed failed:', err.message); process.exit(1); });
+}
+
+module.exports = { seed };

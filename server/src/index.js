@@ -329,6 +329,10 @@ async function ensureMissingTables() {
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Server running on port ${PORT}`);
   ensureMissingTables();
+  if (process.env.AUTO_SEED === 'true') {
+    console.log('[startup] AUTO_SEED=true — running seed...');
+    require('./seed').then(() => console.log('[startup] Auto-seed complete')).catch(e => console.warn('[startup] Auto-seed failed:', e.message));
+  }
 });
 
 // Graceful shutdown
