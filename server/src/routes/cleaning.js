@@ -139,8 +139,12 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
 // Preview cleaning without applying
 router.post('/:datasetId/preview', authenticate, async (req, res) => {
   try {
+    const datasetId = parseDatasetId(req.params.datasetId);
+    if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const access = await getOwnedDataset(req, datasetId);
+    if (access.error) return res.status(access.status).json({ error: access.error });
     const { operation, parameters = {} } = req.body;
-    let rows = await getTableRows(req.params.datasetId);
+    let rows = await getTableRows(datasetId);
     const before = rows.length;
     switch (operation) {
       case 'remove_duplicates': rows = removeDuplicates(rows); break;
@@ -166,7 +170,11 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
 // Alias: /scan → /quality
 router.get('/:datasetId/scan', authenticate, async (req, res) => {
   try {
-    const rows = await getTableRows(req.params.datasetId);
+    const datasetId = parseDatasetId(req.params.datasetId);
+    if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const access = await getOwnedDataset(req, datasetId);
+    if (access.error) return res.status(access.status).json({ error: access.error });
+    const rows = await getTableRows(datasetId);
     res.json(getDataQuality(rows));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -174,7 +182,11 @@ router.get('/:datasetId/scan', authenticate, async (req, res) => {
 // Quality report
 router.get('/:datasetId/quality', authenticate, async (req, res) => {
   try {
-    const rows = await getTableRows(req.params.datasetId);
+    const datasetId = parseDatasetId(req.params.datasetId);
+    if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const access = await getOwnedDataset(req, datasetId);
+    if (access.error) return res.status(access.status).json({ error: access.error });
+    const rows = await getTableRows(datasetId);
     res.json(getDataQuality(rows));
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -184,7 +196,11 @@ router.get('/:datasetId/quality', authenticate, async (req, res) => {
 // Cleaning history
 router.get('/:datasetId/history', authenticate, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM data_cleaning_jobs WHERE dataset_id=$1 ORDER BY created_at DESC', [req.params.datasetId]);
+    const datasetId = parseDatasetId(req.params.datasetId);
+    if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
+    const access = await getOwnedDataset(req, datasetId);
+    if (access.error) return res.status(access.status).json({ error: access.error });
+    const result = await pool.query('SELECT * FROM data_cleaning_jobs WHERE dataset_id=$1 ORDER BY created_at DESC', [datasetId]);
     res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
