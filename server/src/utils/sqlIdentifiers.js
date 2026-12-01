@@ -45,3 +45,4 @@ const quotePgIdentifier = (identifier) => {
   return '"' + identifier.replace(/"/g, '""') + '"';
 };
 
+module.exports = { normalizeColumnNames, quoteIdentifier, quotePgIdentifier };
