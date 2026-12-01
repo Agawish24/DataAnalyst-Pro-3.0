@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isPublicAddress, parseWebhookUrl, resolvePublicWebhookTarget } = require('../src/utils/webhookSecurity');
+const { isPublicAddress, parseWebhookUrl, resolvePublicWebhookTarget, fetchPublicHttps } = require('../src/utils/webhookSecurity');
 
 test('accepts public IP addresses', () => {
   assert.equal(isPublicAddress('8.8.8.8', 4), true);
@@ -39,4 +39,26 @@ test('pins a public IP literal to the validated HTTPS agent', async () => {
   assert.equal(target.url, 'https://8.8.8.8/hook');
   assert.equal(typeof target.agent.options.lookup, 'function');
   target.agent.destroy();
+});
+
+test('revalidates every redirect and blocks redirects to private targets', async () => {
+  const calls = [];
+  const axios = { get: async (url) => {
+    calls.push(url);
+    return { status: 302, headers: { location: 'https://127.0.0.1/private' } };
+  } };
+  await assert.rejects(fetchPublicHttps(axios, 'https://8.8.8.8/start'));
+  assert.equal(calls.length, 1);
+});
+
+test('follows a bounded redirect after validating the new public target', async () => {
+  const calls = [];
+  const axios = { get: async (url) => {
+    calls.push(url);
+    if (calls.length === 1) return { status: 302, headers: { location: 'https://8.8.4.4/final' } };
+    return { status: 200, headers: {}, data: 'ok' };
+  } };
+  const response = await fetchPublicHttps(axios, 'https://8.8.8.8/start');
+  assert.equal(response.data, 'ok');
+  assert.deepEqual(calls, ['https://8.8.8.8/start', 'https://8.8.4.4/final']);
 });
