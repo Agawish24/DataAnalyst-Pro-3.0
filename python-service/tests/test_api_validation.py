@@ -8,6 +8,13 @@ class AnalyticsApiValidationTests(unittest.TestCase):
         service._PYTHON_API_KEY = None
         self.client = service.app.test_client()
 
+    def test_internal_api_key_is_required_when_configured(self):
+        service._PYTHON_API_KEY = 'test-secret'
+        response = self.client.post('/analytics/regression', json={'data': []})
+        self.assertEqual(response.status_code, 401)
+        authorized = self.client.post('/analytics/regression', json={'data': []}, headers={'X-API-Key': 'test-secret'})
+        self.assertEqual(authorized.status_code, 400)
+
     def test_post_requires_json_content_type(self):
         response = self.client.post('/analytics/regression', data='{}', content_type='text/plain')
         self.assertEqual(response.status_code, 415)
