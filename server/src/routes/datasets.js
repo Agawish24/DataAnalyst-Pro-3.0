@@ -7,6 +7,7 @@ const path = require('path');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { requireDatasetOwner } = require('../middleware/datasetAccess');
+const { resolvePublicWebhookTarget, createPinnedHttpsAgent } = require('../utils/webhookSecurity');
 const { getDataQuality } = require('../helpers/dataClean');
 const { computeFullSummary, computeCorrelationMatrix } = require('../helpers/statsHelper');
 
@@ -225,33 +226,62 @@ router.delete('/:id', authenticate, datasetAccess, async (req, res) => {
 router.post('/google-sheets', authenticate, async (req, res) => {
   try {
     const { url, name: dsName } = req.body;
-    if (!url) return res.status(400).json({ error: 'url required' });
+    if (typeof url !== 'string' || !url.trim() || url.length > 2048) {
+      return res.status(400).json({ error: 'A valid HTTPS CSV or Google Sheets URL is required' });
+    }
 
-    let csvUrl = url;
-    // Convert Google Sheets edit URL to CSV export URL
-    const sheetMatch = url.match(/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+    let parsedUrl;
+    try { parsedUrl = new URL(url); } catch {
+      return res.status(400).json({ error: 'Invalid URL' });
+    }
+    let csvUrl = parsedUrl.toString();
+    // Convert only genuine docs.google.com spreadsheet URLs to export URLs.
+    const sheetMatch = parsedUrl.hostname.toLowerCase() === 'docs.google.com'
+      ? parsedUrl.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/)
+      : null;
     if (sheetMatch) {
       const sheetId = sheetMatch[1];
-      const gidMatch = url.match(/[#&]gid=(\d+)/);
-      const gid = gidMatch ? gidMatch[1] : '0';
-      csvUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${gid}`;
+      const gid = parsedUrl.searchParams.get('gid') || (parsedUrl.hash.match(/gid=(\d+)/)?.[1] || '0');
+      csvUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${encodeURIComponent(gid)}`;
+    }
+    let safeTarget;
+    try { safeTarget = await resolvePublicWebhookTarget(csvUrl); } catch (error) {
+      return res.status(400).json({ error: error.message });
     }
 
     const axios = require('axios');
     const { Readable } = require('stream');
     const csvParser = require('csv-parser');
 
-    const r = await axios.get(csvUrl, { responseType: 'text', timeout: 15000, headers: { Accept: 'text/csv' } });
+    const r = await axios.get(safeTarget.target.toString(), {
+      responseType: 'text',
+      timeout: 15000,
+      maxRedirects: 0,
+      proxy: false,
+      httpsAgent: createPinnedHttpsAgent(safeTarget.address),
+      maxContentLength: 10 * 1024 * 1024,
+      headers: { Accept: 'text/csv, text/plain, application/csv' },
+    });
     const content = r.data;
+    const contentType = String(r.headers['content-type'] || '').toLowerCase();
+    if (typeof content !== 'string' || content.length > 10 * 1024 * 1024 ||
+        (contentType && !/(text\/csv|text\/plain|application\/csv)/.test(contentType)) ||
+        /^\s*<(?:!doctype\s+html|html)/i.test(content)) {
+      return res.status(400).json({ error: 'The URL did not return a supported CSV document' });
+    }
 
     const rows = [];
     await new Promise((resolve, reject) => {
-      Readable.from([content]).pipe(csvParser()).on('data', row => rows.push(row)).on('end', resolve).on('error', reject);
+      Readable.from([content]).pipe(csvParser()).on('data', row => {
+        if (rows.length >= 50000) return reject(new Error('CSV exceeds the 50000 row limit'));
+        rows.push(row);
+      }).on('end', resolve).on('error', reject);
     });
 
     if (!rows.length) return res.status(400).json({ error: 'Sheet is empty or not accessible. Make sure it is publicly shared.' });
 
     const cols = Object.keys(rows[0]);
+    if (!cols.length || cols.length > 100) return res.status(400).json({ error: 'CSV must contain between 1 and 100 columns' });
     const schema = cols.map(col => {
       const vals = rows.slice(0, 100).map(r => r[col]).filter(v => v !== '' && v != null);
       const nums = vals.filter(v => !isNaN(Number(v)));
@@ -266,6 +296,7 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     const dataset = result.rows[0];
     const tableName = `data_${dataset.id}`;
     const safeCols = cols.map(c => c.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1').substring(0, 60).toLowerCase());
+    if (new Set(safeCols).size !== safeCols.length) return res.status(400).json({ error: 'CSV column names collide after database-safe normalization' });
     const colDefs = safeCols.map((c, i) => `"${c}" ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
     await pool.query(`CREATE TABLE IF NOT EXISTS "${tableName}" (row_index SERIAL, ${colDefs})`);
 
@@ -284,8 +315,9 @@ router.post('/google-sheets', authenticate, async (req, res) => {
   } catch (err) {
     const msg = err.response?.status === 403 ? 'Sheet is private. Share the sheet publicly (Anyone with link → Viewer) first.'
       : err.response?.status === 404 ? 'Sheet not found. Check the URL.'
-      : err.message;
-    res.status(500).json({ error: msg });
+      : err.message.includes('50000 row limit') ? err.message
+      : 'Unable to import CSV from the supplied URL';
+    res.status(err.response?.status === 403 ? 403 : err.response?.status === 404 ? 404 : 400).json({ error: msg });
   }
 });
 
