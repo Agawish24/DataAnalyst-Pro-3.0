@@ -7,8 +7,9 @@
     "npm": ">=10.0.0"
   },
   "scripts": {
-    "test": "npm run test:server",
-    "test:server": "npm --prefix server test"
+    "test": "npm run test:server && npm run test:client",
+    "test:server": "npm --prefix server test",
+    "test:client": "npm --prefix client run build"
   },
   "keywords": [],
   "author": "",
