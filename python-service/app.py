@@ -59,6 +59,8 @@ def verify_internal_key():
         if not isinstance(body, dict):
             return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = body.get('data')
+        if rows is not None and (not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)):
+            return jsonify({'error': 'data must be a list of row objects'}), 400
         if isinstance(rows, list) and len(rows) > 100000:
             return jsonify({'error': 'A maximum of 100000 data rows is allowed'}), 413
     return None
@@ -434,7 +436,7 @@ def monte_carlo():
                 return jsonify({'error': 'Variable parameters must be numeric'}), 400
             if not all(np.isfinite(x) for x in (base, unc, lo, hi, weight)) or unc < 0 or lo > hi:
                 return jsonify({'error': 'Variable values must be finite, uncertainty non-negative, and min <= max'}), 400
-            if dist == 'triangular' and not lo <= base <= hi:
+            if dist == 'triangular' and (lo >= hi or not lo <= base <= hi):
                 return jsonify({'error': 'Triangular distribution requires min <= baseValue <= max'}), 400
             if dist not in ('normal', 'uniform', 'triangular', 'lognormal'):
                 return jsonify({'error': 'Unsupported distribution: ' + str(dist)}), 400
@@ -448,7 +450,10 @@ def monte_carlo():
                 samples = rng.triangular(lo, base, hi, iterations)
             elif dist == 'lognormal':
                 # mu/sigma in log-space so that median = base
-                sigma_ln = float(var.get('sigma', 0.3))
+                try:
+                    sigma_ln = float(var.get('sigma', 0.3))
+                except (TypeError, ValueError):
+                    return jsonify({'error': 'lognormal sigma must be numeric'}), 400
                 if not np.isfinite(sigma_ln) or sigma_ln <= 0:
                     return jsonify({'error': 'lognormal sigma must be positive and finite'}), 400
                 mu_ln = np.log(max(base, 1e-9))
