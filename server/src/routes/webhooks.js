@@ -162,7 +162,8 @@ const evaluateRule = async (rule, datasetId) => {
   const thresh = Number(threshold_value);
   if (!Number.isFinite(thresh)) return null;
 
-  const query = `SELECT ${safeAgg}("${metric_col}"::numeric) as val FROM "data_${safeDatasetId}"`;
+  const quotedColumn = `"${metric_col.replace(/"/g, '""')}"`;
+  const query = `SELECT ${safeAgg}(${quotedColumn}::numeric) as val FROM "data_${safeDatasetId}"`;
   const agg = await pool.query(query).catch(() => null);
   const currentValue = Number(agg?.rows[0]?.val);
   if (!Number.isFinite(currentValue)) return null;
