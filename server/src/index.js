@@ -62,7 +62,21 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 
 app.set('trust proxy', 1);
-app.use(helmet({ contentSecurityPolicy: false }));
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'"],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      connectSrc: ["'self'", 'https:'],
+      fontSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      mediaSrc: ["'self'"],
+      frameSrc: ["'none'"],
+    },
+  },
+}));
 app.use(compression({ filter: (req, res) => {
   // Disable compression for SSE endpoints to prevent buffering
   if (req.path && req.path.includes('/streaming/')) return false;
@@ -73,8 +87,8 @@ const allowedOrigins = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
   : []; // empty in production — no origin reflection
 app.use(cors({ origin: allowedOrigins.length > 0 ? allowedOrigins : false, credentials: true }));
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // General API rate limit — 2000 req / 15 min (generous for dev; tighten in prod)
 const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 2000, standardHeaders: true, legacyHeaders: false });
@@ -183,7 +197,7 @@ app.delete('/api/alerts/:id', authenticate, async (req, res) => {
 app.get('/api/api-keys', authenticate, async (req, res) => {
   try {
     const r = await pool.query(
-      'SELECT id, name, key_prefix, permissions, is_active, last_used_at, request_count, expires_at, created_at FROM api_keys WHERE user_id=$1 ORDER BY created_at DESC',
+      'SELECT id, name, key_prefix, scopes, is_active, last_used, request_count, expires_at, created_at FROM api_keys WHERE user_id=$1 ORDER BY created_at DESC',
       [req.user.id]
     );
     res.json(r.rows);
@@ -199,7 +213,7 @@ app.post('/api/api-keys', authenticate, async (req, res) => {
     const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
     const keyPrefix = rawKey.substring(0, 12);
     const r = await pool.query(
-      'INSERT INTO api_keys (name, key_hash, key_prefix, user_id, permissions, expires_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, key_prefix, permissions, is_active, created_at',
+      'INSERT INTO api_keys (name, key_hash, key_prefix, user_id, scopes, expires_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, key_prefix, scopes, is_active, created_at',
       [name, keyHash, keyPrefix, req.user.id, JSON.stringify(permissions), expires_at || null]
     );
     res.status(201).json({ ...r.rows[0], key: rawKey, message: 'Store this key — it will not be shown again' });

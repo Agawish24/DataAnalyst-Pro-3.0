@@ -160,7 +160,7 @@ export default function Login() {
             <div className="form-group">
               <label>Password</label>
               <div className="input-with-icon">
-                <input type={showPw ? 'text' : 'password'} placeholder="••••••••" value={form.password} onChange={e => setForm({...form, password: e.target.value})} required minLength={6} />
+                <input type={showPw ? 'text' : 'password'} placeholder="••••••••" value={form.password} onChange={e => setForm({...form, password: e.target.value})} required minLength={8} />
                 <button type="button" className="icon-btn" onClick={() => setShowPw(!showPw)}>
                   {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>

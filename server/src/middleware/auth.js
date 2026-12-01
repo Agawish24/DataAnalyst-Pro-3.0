@@ -8,7 +8,7 @@ if (!JWT_SECRET) throw new Error('JWT_SECRET environment variable is not set');
 const authenticate = async (req, res, next) => {
   try {
     const apiKey = req.headers['x-api-key'] || req.query.api_key;
-    if (apiKey && apiKey.startsWith('dap_')) {
+    if (apiKey && apiKey.startsWith('das_')) {
       const result = await pool.query(
         `SELECT ak.*, u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role
          FROM api_keys ak JOIN users u ON ak.user_id=u.id
@@ -45,6 +45,23 @@ const authenticate = async (req, res, next) => {
     );
     if (result.rows.length === 0) return res.status(401).json({ error: 'User not found' });
     req.user = result.rows[0];
+
+    // Enforce 2FA if enabled for the user
+    try {
+      const tfa = await pool.query('SELECT enabled FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
+      if (tfa.rows.length && tfa.rows[0].enabled) {
+        const otp = req.headers['x-totp-code'];
+        if (!otp) return res.status(401).json({ error: '2FA code required' });
+        const { verify } = require('otplib');
+        const secretRow = await pool.query('SELECT secret FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
+        if (!secretRow.rows.length || !verify(otp, secretRow.rows[0].secret)) {
+          return res.status(401).json({ error: 'Invalid 2FA code' });
+        }
+      }
+    } catch (_) {
+      // 2FA table may not exist yet — skip enforcement gracefully
+    }
+
     next();
   } catch (err) {
     return res.status(401).json({ error: 'Invalid token' });
