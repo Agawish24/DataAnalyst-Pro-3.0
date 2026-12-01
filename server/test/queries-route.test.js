@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 
+process.env.JWT_SECRET = 'test-only-secret-for-route-tests';
+
 const auth = require('../src/middleware/auth');
 auth.authenticate = (req, res, next) => {
   req.user = { id: 7, role: 'analyst' };
