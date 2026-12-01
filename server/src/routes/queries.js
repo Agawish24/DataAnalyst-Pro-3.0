@@ -6,15 +6,14 @@ const router = express.Router();
 
 // Allowed statement prefixes (read-only + session-config operations)
 const ALLOWED_PREFIXES = [
-  'SELECT', 'WITH', 'EXPLAIN', 'SHOW', 'SET', 'BEGIN', 'COMMIT',
-  'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'TABLE', 'VALUES', 'COPY (',
+  'SELECT', 'WITH', 'EXPLAIN', 'SHOW', 'TABLE', 'VALUES', 'COPY (',
 ];
 
-// Blocked statement prefixes (destructive DML/DDL)
+// Blocked statement prefixes (destructive DML/DDL and session manipulation)
 const BLOCKED_PREFIXES = [
   'INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE',
   'GRANT', 'REVOKE', 'COPY ', 'EXECUTE', 'CALL', 'DO', 'IMPORT',
-  'LOAD', 'MERGE', 'REPLACE',
+  'LOAD', 'MERGE', 'REPLACE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'SET',
 ];
 
 function stripComments(sql) {
@@ -61,20 +60,30 @@ const executeSQL = async (req, res) => {
     const { sql, datasetId } = req.body;
     if (!sql) return res.status(400).json({ error: 'SQL is required' });
 
+    // Validate datasetId as integer if provided
+    let validatedDatasetId = null;
+    if (datasetId !== undefined && datasetId !== null) {
+      const parsed = Number.parseInt(datasetId, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0 || String(parsed) !== String(datasetId).trim()) {
+        return res.status(400).json({ error: 'Invalid dataset ID' });
+      }
+      validatedDatasetId = parsed;
+    }
+
     const safety = isSafeSQL(sql);
     if (!safety.ok) {
       return res.status(400).json({ error: safety.error });
     }
 
     // Replace dataset table alias: users can write "FROM dataset" and we map it to the actual table
-    if (!datasetId && /\bfrom\s+dataset\b/gi.test(sql)) {
+    if (!validatedDatasetId && /\bfrom\s+dataset\b/gi.test(sql)) {
       return res.status(400).json({ error: 'No dataset selected — click a dataset in the left sidebar first, then run your query.' });
     }
     let resolvedSQL = sql;
-    if (datasetId) {
+    if (validatedDatasetId) {
       resolvedSQL = sql
-        .replace(/\bfrom\s+dataset\b/gi, `FROM data_${datasetId}`)
-        .replace(/\bjoin\s+dataset\b/gi, `JOIN data_${datasetId}`);
+        .replace(/\bfrom\s+dataset\b/gi, `FROM data_${validatedDatasetId}`)
+        .replace(/\bjoin\s+dataset\b/gi, `JOIN data_${validatedDatasetId}`);
     }
 
     const start = Date.now();
@@ -128,13 +137,17 @@ router.get('/history', authenticate, async (req, res) => {
 // Get available tables for a dataset
 router.get('/tables/:datasetId', authenticate, async (req, res) => {
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]);
+    const datasetId = Number.parseInt(req.params.datasetId, 10);
+    if (!Number.isFinite(datasetId) || datasetId <= 0) {
+      return res.status(400).json({ error: 'Invalid dataset ID' });
+    }
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]);
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
     const cols = await pool.query(
       `SELECT column_name, data_type FROM information_schema.columns
        WHERE table_name=$1 AND column_name != 'row_index'
        ORDER BY ordinal_position`,
-      [`data_${req.params.datasetId}`]
+      [`data_${datasetId}`]
     );
     res.json({
       tableName: `data_${req.params.datasetId}`,

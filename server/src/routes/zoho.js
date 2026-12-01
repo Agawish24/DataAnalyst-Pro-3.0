@@ -114,19 +114,8 @@ router.get('/status', authenticate, async (req, res) => {
 });
 
 // ── GET /api/zoho/connect — redirect user to Zoho OAuth ───────────────────
-router.get('/connect', async (req, res) => {
-  const token = req.headers.authorization?.replace('Bearer ', '') || req.query.token;
-  let userId = 1;  // Default to demo user if no auth
-  
-  if (token) {
-    const jwt = require('jsonwebtoken');
-    try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key');
-      userId = decoded.id;
-    } catch (e) {
-      // If token invalid, use demo user
-    }
-  }
+router.get('/connect', authenticate, async (req, res) => {
+  const userId = req.user.id;
   
   const redirectUri = getRedirectUri(req);
   const state = Buffer.from(JSON.stringify({ userId, redirectUri })).toString('base64url');
