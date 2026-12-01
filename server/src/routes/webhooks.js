@@ -156,7 +156,7 @@ const evaluateRule = async (rule, datasetId) => {
   if (!metric_col || !operator || threshold_value === undefined || threshold_value === null) return null;
   const safeDatasetId = String(datasetId || '');
   if (!/^[1-9]\d*$/.test(safeDatasetId)) return null;
-  if (typeof metric_col !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(metric_col)) return null;
+  if (typeof metric_col !== 'string' || !metric_col.trim() || metric_col.length > 128 || /[\\x00-\\x1F\\x7F]/.test(metric_col)) return null;
   const safeAgg = String(agg_fn || 'AVG').toUpperCase();
   if (!['AVG', 'SUM', 'MIN', 'MAX', 'COUNT'].includes(safeAgg)) return null;
   const thresh = Number(threshold_value);
@@ -257,10 +257,11 @@ router.post('/', authenticate, async (req, res) => {
     const allowedAggregates = ['AVG', 'SUM', 'MIN', 'MAX', 'COUNT'];
     for (const rule of finalRules) {
       if (!rule || typeof rule !== 'object' || Array.isArray(rule) ||
-          typeof rule.metric_col !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rule.metric_col) ||
+          typeof rule.metric_col !== 'string' || !rule.metric_col.trim() || rule.metric_col.length > 128 || /[\\x00-\\x1F\\x7F]/.test(rule.metric_col) ||
+          rule.threshold_value === undefined || rule.threshold_value === null || String(rule.threshold_value).trim() === '' ||
           !allowedOperators.includes(rule.operator) ||
           !allowedAggregates.includes(String(rule.agg_fn || 'AVG').toUpperCase()) ||
-          !Number.isFinite(Number(rule.threshold_value))) {
+          !Number.isFinite(Number(rule.threshold_value)) || (rule.severity && !['low', 'medium', 'high', 'critical'].includes(rule.severity))) {
         return res.status(400).json({ error: 'Each rule must contain a valid metric, aggregate, operator, and numeric threshold' });
       }
     }
@@ -420,7 +421,20 @@ router.get('/:id/history', authenticate, async (req, res) => {
       'SELECT id, status, message, created_at FROM alert_history WHERE alert_id=$1 ORDER BY created_at DESC LIMIT 50',
       [req.params.id]
     );
-    res.json(history.rows);
+    const normalized = history.rows.map((row) => {
+      let details = {};
+      try { details = JSON.parse(row.message || '{}'); } catch { details = {}; }
+      return {
+        ...row,
+        ...details,
+        triggered_at: row.created_at,
+        triggered_value: details.currentValue ?? null,
+        response_code: details.responseStatus ?? null,
+        narrative: details.narrative ?? null,
+        metadata: details,
+      };
+    });
+    res.json(normalized);
   } catch (err) { res.status(500).json({ error: 'Unable to load webhook history' }); }
 });
 
