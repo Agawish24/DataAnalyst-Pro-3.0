@@ -23,12 +23,13 @@ logger = logging.getLogger('python-analytics')
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024
 _allowed_origins = [origin.strip() for origin in _os.environ.get('PYTHON_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
-if _os.environ.get('FLASK_ENV') == 'production' and not _allowed_origins:
+_is_production = any(_os.environ.get(name, '').lower() == 'production' for name in ('FLASK_ENV', 'APP_ENV', 'NODE_ENV'))
+if _is_production and not _allowed_origins:
     raise RuntimeError('PYTHON_ALLOWED_ORIGINS must be configured in production')
 CORS(app, origins=_allowed_origins or ['http://localhost:5173', 'http://localhost:3000'])
 
 _PYTHON_API_KEY = _os.environ.get('PYTHON_SERVICE_API_KEY')
-if _os.environ.get('FLASK_ENV') == 'production' and not _PYTHON_API_KEY:
+if _is_production and not _PYTHON_API_KEY:
     raise RuntimeError('PYTHON_SERVICE_API_KEY must be configured in production')
 
 @app.before_request
@@ -57,6 +58,9 @@ def verify_internal_key():
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify({'error': 'Request body must be a JSON object'}), 400
+        rows = body.get('data')
+        if isinstance(rows, list) and len(rows) > 100000:
+            return jsonify({'error': 'A maximum of 100000 data rows is allowed'}), 413
     return None
 
 def validate_df(df, min_rows=2, required_numeric=0, context='endpoint'):
