@@ -136,18 +136,14 @@ const writeLineage = async (datasetId, eventType, actor, metadata) => {
 // ── Write audit trail entry ──────────────────────────────────────────────────
 const writeAudit = async (webhookId, action, userId, metadata) => {
   try {
+    const message = JSON.stringify({ userId, ...(metadata || {}) });
     await pool.query(
-      `INSERT INTO alert_history (webhook_id, triggered_value, status, response_code, narrative, metadata)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
-      [webhookId, metadata?.currentValue ?? null, action, 200, metadata?.narrative || null, JSON.stringify(metadata || {})]
-    ).catch(async () => {
-      // Fallback if narrative/metadata columns don't exist
-      await pool.query(
-        `INSERT INTO alert_history (webhook_id, triggered_value, status, response_code) VALUES ($1,$2,$3,$4)`,
-        [webhookId, metadata?.currentValue ?? null, action, 200]
-      );
-    });
-  } catch { /* ignore */ }
+      `INSERT INTO alert_history (alert_id, status, message) VALUES ($1,$2,$3)`,
+      [webhookId, action, message]
+    );
+  } catch (error) {
+    console.error('[webhook history] failed to persist event', error.message);
+  }
 };
 
 // ── Evaluate a single rule against dataset aggregate ───────────────────────
@@ -240,22 +236,47 @@ router.post('/', authenticate, async (req, res) => {
       if (req.user.role !== 'admin' && String(datasetResult.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
     }
 
-    // Build rules array — support both legacy single-rule and new multi-rule
-    let finalRules = rules;
-    if (!finalRules.length && metric_col) {
-      finalRules = [{ metric_col, operator: operator || '>', threshold_value, agg_fn: 'AVG', severity, label: name }];
+    if (!['POST', 'PUT', 'PATCH'].includes(String(method).toUpperCase())) return res.status(400).json({ error: 'method must be POST, PUT, or PATCH' });
+    if (!Array.isArray(rules) || rules.length > 20) return res.status(400).json({ error: 'rules must be an array with at most 20 items' });
+    if (!['AND', 'OR'].includes(String(rule_logic).toUpperCase())) return res.status(400).json({ error: 'rule_logic must be AND or OR' });
+    if (!['low', 'medium', 'high', 'critical'].includes(severity)) return res.status(400).json({ error: 'Invalid severity' });
+    if (!['webhook', 'slack', 'teams', 'email', 'pagerduty'].includes(channel)) return res.status(400).json({ error: 'Invalid notification channel' });
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return res.status(400).json({ error: 'headers must be an object' });
+    if (!channel_config || typeof channel_config !== 'object' || Array.isArray(channel_config)) return res.status(400).json({ error: 'channel_config must be an object' });
+    if (payload_template !== undefined && payload_template !== null && (typeof payload_template !== 'string' || payload_template.length > 5000)) return res.status(400).json({ error: 'payload_template must be a string up to 5000 characters' });
+    let interval = null;
+    if (min_interval_minutes !== undefined && min_interval_minutes !== null && min_interval_minutes !== '') {
+      interval = Number(min_interval_minutes);
+      if (!Number.isFinite(interval) || interval < 0 || interval > 10080) return res.status(400).json({ error: 'min_interval_minutes must be between 0 and 10080' });
     }
 
-    // Use actual DB column names: threshold_column / threshold_operator / event_type
+    const finalRules = rules.length ? rules : (metric_col ? [{
+      metric_col, operator: operator || '>', threshold_value, agg_fn: 'AVG', severity, label: name,
+    }] : []);
+    const allowedOperators = ['>', '<', '>=', '<=', '=', '!='];
+    const allowedAggregates = ['AVG', 'SUM', 'MIN', 'MAX', 'COUNT'];
+    for (const rule of finalRules) {
+      if (!rule || typeof rule !== 'object' || Array.isArray(rule) ||
+          typeof rule.metric_col !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rule.metric_col) ||
+          !allowedOperators.includes(rule.operator) ||
+          !allowedAggregates.includes(String(rule.agg_fn || 'AVG').toUpperCase()) ||
+          !Number.isFinite(Number(rule.threshold_value))) {
+        return res.status(400).json({ error: 'Each rule must contain a valid metric, aggregate, operator, and numeric threshold' });
+      }
+    }
+
     const r = await pool.query(
       `INSERT INTO webhooks
          (name, url, method, event_type, threshold_column, threshold_value, threshold_operator,
-          dataset_id, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [name, url, method,
+          dataset_id, created_by, rules, rule_logic, severity, channel, channel_config,
+          headers, payload_template, min_interval_minutes, shared)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+      [name, url, String(method).toUpperCase(),
        req.body.event_type || req.body.event || null,
        metric_col || null, threshold_value ?? null, operator || null,
-       dataset_id || null, req.user.id]
+       dataset_id || null, req.user.id, JSON.stringify(finalRules), String(rule_logic).toUpperCase(),
+       severity, channel, JSON.stringify(channel_config), JSON.stringify(headers),
+       payload_template || null, interval, Boolean(shared)]
     );
     res.status(201).json(r.rows[0]);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -393,21 +414,14 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/:id/history', authenticate, async (req, res) => {
   try {
-    let r;
-    try {
-      r = await pool.query(
-        `SELECT ah.id, ah.triggered_value, ah.status, ah.response_code, ah.narrative, ah.metadata, ah.triggered_at
-         FROM alert_history ah JOIN webhooks w ON w.id=ah.webhook_id WHERE ah.webhook_id=$1 AND w.created_by=$2 ORDER BY ah.triggered_at DESC LIMIT 50`,
-        [req.params.id, req.user.id]
-      );
-    } catch {
-      r = await pool.query(
-        `SELECT ah.* FROM alert_history ah JOIN webhooks w ON w.id=ah.webhook_id WHERE ah.webhook_id=$1 AND w.created_by=$2 ORDER BY ah.triggered_at DESC LIMIT 50`,
-        [req.params.id, req.user.id]
-      );
-    }
-    res.json(r.rows);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+    const owner = await pool.query('SELECT id FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
+    if (!owner.rows.length) return res.status(404).json({ error: 'Not found' });
+    const history = await pool.query(
+      'SELECT id, status, message, created_at FROM alert_history WHERE alert_id=$1 ORDER BY created_at DESC LIMIT 50',
+      [req.params.id]
+    );
+    res.json(history.rows);
+  } catch (err) { res.status(500).json({ error: 'Unable to load webhook history' }); }
 });
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -415,7 +429,7 @@ router.get('/:id/history', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/evaluate', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
     const { conditionMet, ruleResults } = await evaluateAllRules(wh);
