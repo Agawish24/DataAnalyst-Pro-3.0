@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { prepareSafeDatasetQuery } = require('../utils/safeDatasetQuery');
 
 const router = express.Router();
 const MAX_SQL_LENGTH = 100_000;
@@ -17,24 +18,15 @@ function validateSQL(sql) {
 
 async function executeSQL(req, res) {
   const { sql, datasetId } = req.body || {};
-  const validationError = validateSQL(sql);
-  if (validationError) return res.status(400).json({ error: validationError });
-  if (datasetId != null && !/^[1-9]\d*$/.test(String(datasetId))) {
-    return res.status(400).json({ error: 'Invalid dataset ID' });
-  }
-  if (/\b(?:FROM|JOIN)\s+dataset\b/i.test(sql) && !datasetId) {
-    return res.status(400).json({ error: 'No dataset selected — select a dataset before running this query.' });
-  }
+  const prepared = prepareSafeDatasetQuery(sql, datasetId);
+  if (prepared.error) return res.status(400).json({ error: prepared.error });
 
-  let resolvedSQL = sql;
-  if (datasetId) {
-    const ds = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [datasetId]);
-    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    if (req.user.role !== 'admin' && ds.rows[0].uploaded_by !== req.user.id) {
-      return res.status(403).json({ error: 'You do not have access to this dataset' });
-    }
-    resolvedSQL = sql.replace(/\b(from|join)\s+dataset\b/gi, (m, keyword) => keyword + ' data_' + String(datasetId));
+  const ds = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [prepared.datasetId]);
+  if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+  if (req.user.role !== 'admin' && String(ds.rows[0].uploaded_by) !== String(req.user.id)) {
+    return res.status(403).json({ error: 'You do not have access to this dataset' });
   }
+  const resolvedSQL = prepared.sql;
 
   const client = await pool.connect();
   const started = Date.now();
@@ -54,10 +46,10 @@ async function executeSQL(req, res) {
   const executionTime = Date.now() - started;
   await pool.query(
     'INSERT INTO queries (dataset_id, user_id, sql_text, result_rows, execution_time_ms) VALUES ($1,$2,$3,$4,$5)',
-    [datasetId || null, req.user.id, sql, result.rowCount || 0, executionTime]
+    [prepared.datasetId, req.user.id, sql, result.rowCount || 0, executionTime]
   );
   const { logAction } = require('../utils/auditLog');
-  logAction({ userId: req.user.id, action: 'run_query', resourceType: 'dataset', resourceId: datasetId || null, meta: { rowCount: result.rowCount, executionTime, command: result.command }, ipAddress: req.ip });
+  logAction({ userId: req.user.id, action: 'run_query', resourceType: 'dataset', resourceId: prepared.datasetId, meta: { rowCount: result.rowCount, executionTime, command: result.command }, ipAddress: req.ip });
   res.json({ rows: result.rows, rowCount: result.rowCount, executionTime, columns: result.fields?.map(f => f.name) || [], command: result.command || null });
 }
 
