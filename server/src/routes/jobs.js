@@ -25,7 +25,7 @@ router.post('/', authenticate, async (req, res) => {
     if (typeof name !== 'string' || !name.trim() || !finalJobType) return res.status(400).json({ error: 'Name and job_type required' });
     if (finalJobType === 'sql_query') return res.status(409).json({ error: 'SQL jobs are disabled until a restricted read-only job runner is available' });
     if (!['profile', 'clean', 'cleaning', 'export'].includes(finalJobType)) return res.status(400).json({ error: 'Unsupported job type' });
-    if (!dataset_id || !/^[1-9]\\d*$/.test(String(dataset_id))) return res.status(400).json({ error: 'A valid dataset_id is required' });
+    if (!dataset_id || !/^[1-9]\d*$/.test(String(dataset_id))) return res.status(400).json({ error: 'A valid dataset_id is required' });
     if (!config || typeof config !== 'object' || Array.isArray(config)) return res.status(400).json({ error: 'config must be an object' });
     const dataset = await pool.query('SELECT id, uploaded_by FROM datasets WHERE id=$1', [dataset_id]);
     if (!dataset.rows.length) return res.status(404).json({ error: 'Dataset not found' });
