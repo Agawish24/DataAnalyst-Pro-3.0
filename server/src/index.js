@@ -309,6 +309,34 @@ async function ensureMissingTables() {
       last_validated_at TIMESTAMP, last_score INTEGER,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS webhooks (
+      id SERIAL PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
+      method TEXT DEFAULT 'POST', event_type TEXT DEFAULT 'manual',
+      threshold_column TEXT, threshold_value NUMERIC, threshold_operator TEXT,
+      is_active BOOLEAN DEFAULT true, dataset_id INTEGER,
+      rules JSONB DEFAULT '[]', rule_logic TEXT DEFAULT 'OR',
+      severity TEXT DEFAULT 'medium', channel TEXT DEFAULT 'webhook',
+      channel_config JSONB DEFAULT '{}', headers JSONB DEFAULT '{}',
+      payload_template TEXT, min_interval_minutes NUMERIC,
+      shared BOOLEAN DEFAULT false,
+      last_triggered TIMESTAMP, trigger_count INTEGER DEFAULT 0,
+      created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query(`ALTER TABLE webhooks
+      ADD COLUMN IF NOT EXISTS rules JSONB DEFAULT '[]',
+      ADD COLUMN IF NOT EXISTS rule_logic TEXT DEFAULT 'OR',
+      ADD COLUMN IF NOT EXISTS severity TEXT DEFAULT 'medium',
+      ADD COLUMN IF NOT EXISTS channel TEXT DEFAULT 'webhook',
+      ADD COLUMN IF NOT EXISTS channel_config JSONB DEFAULT '{}',
+      ADD COLUMN IF NOT EXISTS headers JSONB DEFAULT '{}',
+      ADD COLUMN IF NOT EXISTS payload_template TEXT,
+      ADD COLUMN IF NOT EXISTS min_interval_minutes NUMERIC,
+      ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT false`);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_webhooks_created_by ON webhooks(created_by)');
+    await pool.query(`CREATE TABLE IF NOT EXISTS alert_history (
+      id SERIAL PRIMARY KEY, alert_id INTEGER, status TEXT DEFAULT 'sent',
+      message TEXT, created_at TIMESTAMP DEFAULT NOW()
+    )`);
     console.log('[startup] Core tables verified/created');
   } catch (e) {
     console.warn('[startup] Table creation warning:', e.message);
