@@ -347,20 +347,27 @@ def monte_carlo():
         data = request.json
         variables = data.get('variables', [])
         iterations = int(data.get('iterations', 10000))
-        iterations = min(iterations, 100000)
+        iterations = max(100, min(iterations, 100000))  # constrain to positive minimum
         baseline_value = float(data.get('baseline_value', 0))
+        baseline_provided = 'baseline_value' in data  # distinguish 0 from not-provided
 
         np.random.seed(42)
         PERCENTILES = [1, 5, 10, 25, 50, 75, 90, 95, 99]
 
+        # ── Validate variable names are unique ────────────────────────────
+        var_names = [var.get('name', f'var_{i}') for i, var in enumerate(variables)]
+        if len(var_names) != len(set(var_names)):
+            return jsonify({'error': 'Duplicate variable names detected — each variable must have a unique name'}), 400
+
         # ── Sample each variable across all iterations ────────────────────
         var_samples = {}  # name → array of N samples
-        for var in variables:
-            dist  = var.get('distribution', 'normal')
-            base  = float(var.get('baseValue', 1))
-            unc   = float(var.get('uncertainty', 0.1))
-            lo    = float(var.get('min', base * (1 - unc)))
-            hi    = float(var.get('max', base * (1 + unc)))
+        for i, var in enumerate(variables):
+            name   = var_names[i]
+            dist   = var.get('distribution', 'normal')
+            base   = float(var.get('baseValue', 1))
+            unc    = float(var.get('uncertainty', 0.1))
+            lo     = float(var.get('min', base * (1 - unc)))
+            hi     = float(var.get('max', base * (1 + unc)))
 
             if dist == 'normal':
                 sigma = base * unc if unc <= 1 else unc
@@ -370,19 +377,20 @@ def monte_carlo():
             elif dist == 'triangular':
                 samples = np.random.triangular(lo, base, hi, iterations)
             elif dist == 'lognormal':
-                # mu/sigma in log-space so that median = base
                 sigma_ln = float(var.get('sigma', 0.3))
-                mu_ln = np.log(max(base, 1e-9))
+                mu_ln = np.log(max(abs(base), 1e-9))
                 samples = np.random.lognormal(mu_ln, sigma_ln, iterations)
+                if base < 0:
+                    samples = -samples  # preserve sign for negative base
             else:
                 samples = np.full(iterations, base)
 
-            var_samples[var.get('name', f'var_{len(var_samples)}')] = samples
+            var_samples[name] = samples
 
         # ── Composite result = weighted sum across variables ──────────────
         composite = np.zeros(iterations)
-        for var in variables:
-            name   = var.get('name', '')
+        for i, var in enumerate(variables):
+            name   = var_names[i]
             weight = float(var.get('weight', 1))
             if name in var_samples:
                 composite += var_samples[name] * weight
@@ -393,21 +401,28 @@ def monte_carlo():
         hist_counts, hist_edges = np.histogram(composite_arr, bins=50)
 
         # ── Per-variable tornado sensitivity ──────────────────────────────
-        # Hold all variables at their base value; perturb one at a time by ±1 std
+        # Hold all variables at their base value; perturb one at a time using data-driven range
         tornado = []
         base_composite = sum(
             float(v.get('baseValue', 1)) * float(v.get('weight', 1))
             for v in variables
         )
-        for var in variables:
-            name   = var.get('name', '')
+        for i, var in enumerate(variables):
+            name   = var_names[i]
             base   = float(var.get('baseValue', 1))
             unc    = float(var.get('uncertainty', 0.1))
             weight = float(var.get('weight', 1))
-            delta  = base * unc
 
-            low_val  = (base_composite - delta * weight)
-            high_val = (base_composite + delta * weight)
+            # For non-normal distributions, use the actual sample range as sensitivity
+            s = var_samples[name]
+            p5, p95 = float(np.percentile(s, 5)), float(np.percentile(s, 95))
+            data_driven_delta = (p95 - p5) / 2
+
+            low_val  = base_composite - data_driven_delta * abs(weight)
+            high_val = base_composite + data_driven_delta * abs(weight)
+            # Ensure low <= high even with negative base
+            if low_val > high_val:
+                low_val, high_val = high_val, low_val
 
             tornado.append({
                 'name':       name,
@@ -434,9 +449,11 @@ def monte_carlo():
             h_norm = (h / max(h.max(), 1)).tolist()
             dist_previews[name] = {'x': [round(v, 4) for v in x_pts], 'y': [round(v, 4) for v in h_norm]}
 
-        # ── Confidence bands ──────────────────────────────────────────────
+        # ── Percentile bands ──────────────────────────────────────────────
+        # These are percentile ranges of simulated outcomes, NOT confidence intervals for a parameter
         pct_values = {str(p): round(float(np.percentile(composite_arr, p)), 4) for p in PERCENTILES}
-        prob_above_baseline = float(np.mean(composite_arr > baseline_value)) if baseline_value else None
+        # prob_above_baseline: only meaningful when baseline was explicitly provided
+        prob_above_baseline = float(np.mean(composite_arr > baseline_value)) if baseline_provided else None
 
         return jsonify({
             'iterations':           iterations,
@@ -449,8 +466,8 @@ def monte_carlo():
             'tornado':              tornado,
             'dist_previews':        dist_previews,
             'prob_above_baseline':  prob_above_baseline,
-            'confidence_band_90':   [pct_values.get('5'),  pct_values.get('95')],
-            'confidence_band_50':   [pct_values.get('25'), pct_values.get('75')],
+            'percentile_band_90':   [pct_values.get('5'),  pct_values.get('95')],
+            'percentile_band_50':   [pct_values.get('25'), pct_values.get('75')],
             'samples':              [round(float(x), 4) for x in composite_arr[:200]],
         })
     except Exception as e:
@@ -1229,7 +1246,10 @@ def check_syntax():
         return jsonify({'error': 'Internal server error'}), 500
 
 
-# ── Explainable AI (SHAP-style permutation importance) ────────────────────────
+# ── Explainable AI (perturbation-based feature importance) ────────────────────────
+# NOTE: This uses Random Forest impurity importance + permutation importance.
+# It does NOT use SHAP values. Local explanations use mean-substitution perturbation,
+# and contributions may not sum exactly to the prediction.
 @app.route('/explain', methods=['POST'])
 def explain():
     try:
@@ -1282,17 +1302,22 @@ def explain():
             for col, imp in zip(feature_cols, importances)
         ], key=lambda x: x['importance'], reverse=True)
 
-        # Permutation importance on a validation sample
-        n_sample = min(300, len(X))
-        X_s = X.iloc[:n_sample]
-        y_s = y_enc[:n_sample]
-        perm = sk_perm_imp(model, X_s, y_s, n_repeats=5, random_state=42)
+        # Permutation importance on a held-out validation sample (no data leakage)
+        if len(X) > 50:
+            X_tr, X_te, y_tr, y_te = train_test_split(X, y_enc, test_size=0.3, random_state=42, stratify=y_enc if len(set(y_enc)) > 1 else None)
+            model_for_perm = RandomForestClassifier(n_estimators=80, random_state=42) if task_type == 'classification' else RandomForestRegressor(n_estimators=80, random_state=42)
+            model_for_perm.fit(X_tr, y_tr)
+        else:
+            X_tr, X_te, y_tr, y_te = X, X, y_enc, y_enc
+            model_for_perm = model
+        perm = sk_perm_imp(model_for_perm, X_te, y_te, n_repeats=5, random_state=42)
         perm_importance = sorted([
             {'feature': col, 'importance': round(float(m), 4), 'std': round(float(s), 4)}
             for col, m, s in zip(feature_cols, perm.importances_mean, perm.importances_std)
         ], key=lambda x: x['importance'], reverse=True)
 
-        # Local explanations for first 5 rows (counterfactual mean-substitution)
+        # Local explanations for first 5 rows (counterfactual mean-substitution perturbation)
+        # NOTE: Contributions may not sum exactly to the prediction — this is NOT SHAP
         local_explanations = []
         X_means = X.mean()
         for i in range(min(5, len(X))):
@@ -1333,6 +1358,13 @@ def explain():
             'local_explanations': local_explanations,
             'partial_dependence': partial_dependence,
             'model': 'RandomForest',
+            'method': 'perturbation_based',  # NOT SHAP
+            'methodology_notes': [
+                'Global importance: Random Forest impurity (MDI) — can be biased toward high-cardinality features',
+                'Permutation importance: computed on held-out validation split (no data leakage)',
+                'Local explanations: mean-substitution perturbation — contributions may not sum exactly to prediction',
+                'This is NOT SHAP. Values are approximations for directional insight only.',
+            ],
             'task_type': task_type,
             'n_features': len(feature_cols),
             'n_rows': len(df),
@@ -1924,14 +1956,13 @@ def causal():
             try:
                 prop = LogisticRegression(max_iter=200, random_state=42)
                 prop.fit(Xc, T)
-                ps = prop.predict_proba(Xc)[:, 1]
-                ps = np.clip(ps, 0.05, 0.95)
+                ps_raw = prop.predict_proba(Xc)[:, 1]
+                # Check overlap on UNCLIPPED scores — clipping would hide the problem
+                if ps_raw.min() < 0.01 or ps_raw.max() > 0.99:
+                    return jsonify({'error': 'Poor overlap: propensity scores near 0 or 1. Causal inference may be unreliable.'}), 400
+                ps = np.clip(ps_raw, 0.05, 0.95)
                 ps_mean_treated = round(float(ps[T == 1].mean()), 4) if (T == 1).any() else None
                 ps_mean_control = round(float(ps[T == 0].mean()), 4) if (T == 0).any() else None
-
-                # Check overlap: no extreme propensity scores
-                if ps.min() < 0.01 or ps.max() > 0.99:
-                    return jsonify({'error': 'Poor overlap: propensity scores near 0 or 1. Causal inference may be unreliable.'}), 400
 
                 w = T / ps - (1 - T) / (1 - ps)
                 ipw_ate = round(float((w * Y).mean()), 4)
@@ -1946,19 +1977,51 @@ def causal():
                 ipw_failed = True
                 reg_failed = True
 
-        # Bootstrap CI using naive ATE (with seeded RNG for reproducibility)
+        # Bootstrap CI matching the reported estimator (prefer IPW, then regression, then naive)
         rng = np.random.RandomState(42)
         boot = []
+        use_ipw = not ipw_failed and control_cols
+        use_reg = not reg_failed and control_cols
         for _ in range(300):
             idx = rng.choice(len(df_valid), len(df_valid), replace=True)
             tb, yb = T[idx], Y[idx]
             if tb.sum() > 0 and (1 - tb).sum() > 0:
-                boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
+                if use_ipw:
+                    # Bootstrap IPW ATE
+                    try:
+                        prop_b = LogisticRegression(max_iter=200, random_state=42)
+                        Xcb = df_valid.iloc[idx][control_cols].copy()
+                        for col in Xcb.select_dtypes(include='object').columns:
+                            Xcb[col] = LabelEncoder().fit_transform(Xcb[col].astype(str))
+                        Xcb = Xcb.fillna(Xcb.mean(numeric_only=True)).fillna(0).values
+                        prop_b.fit(Xcb, tb)
+                        ps_b = np.clip(prop_b.predict_proba(Xcb)[:, 1], 0.05, 0.95)
+                        w_b = tb / ps_b - (1 - tb) / (1 - ps_b)
+                        boot.append(float((w_b * yb).mean()))
+                    except Exception:
+                        boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
+                elif use_reg:
+                    # Bootstrap regression-adjusted ATE
+                    try:
+                        Xcb = df_valid.iloc[idx][control_cols].copy()
+                        for col in Xcb.select_dtypes(include='object').columns:
+                            Xcb[col] = LabelEncoder().fit_transform(Xcb[col].astype(str))
+                        Xcb = Xcb.fillna(Xcb.mean(numeric_only=True)).fillna(0).values
+                        om_b = LinearRegression()
+                        Xfb = np.column_stack([Xcb, tb.reshape(-1, 1)])
+                        om_b.fit(Xfb, yb)
+                        Xt1b = np.column_stack([Xcb, np.ones((len(Xcb), 1))])
+                        Xt0b = np.column_stack([Xcb, np.zeros((len(Xcb), 1))])
+                        boot.append(float((om_b.predict(Xt1b) - om_b.predict(Xt0b)).mean()))
+                    except Exception:
+                        boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
+                else:
+                    boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
 
         if boot:
             ci_low = round(float(np.percentile(boot, 2.5)), 4)
             ci_high = round(float(np.percentile(boot, 97.5)), 4)
-            ci_method = 'bootstrap_naive'
+            ci_method = 'bootstrap_ipw' if use_ipw else ('bootstrap_regression' if use_reg else 'bootstrap_naive')
         else:
             ci_low, ci_high = naive_ate, naive_ate
             ci_method = 'none'

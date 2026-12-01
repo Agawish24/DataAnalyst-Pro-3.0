@@ -157,7 +157,7 @@ export default function BiasFairness() {
             </div>
             {[
               { label: 'Fairness Score', val: `${fs?.fairness_score ?? '--'}/100`, color: '#a78bfa' },
-              { label: 'Disparate Impact', val: fs?.disparate_impact?.toFixed(3) ?? '--', color: fs?.disparate_impact >= 0.8 ? '#10b981' : '#ef4444' },
+              { label: 'Disparate Impact', val: fs?.disparate_impact != null ? fs?.disparate_impact?.toFixed(3) : '--', color: fs?.disparate_impact != null && fs?.disparate_impact >= 0.8 ? '#10b981' : '#ef4444' },
               { label: 'DP Difference', val: fs?.demographic_parity_diff?.toFixed(3) ?? '--', color: fs?.demographic_parity_diff < 0.1 ? '#10b981' : '#f59e0b' },
             ].map(({ label, val, color }) => (
               <div key={label} style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 12, padding: 20, textAlign: 'center' }}>

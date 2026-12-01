@@ -17,16 +17,32 @@ const fillMissingValues = (rows, strategy = 'none', columns = []) => {
     const nums = vals.map(Number).filter(n => !isNaN(n));
     if (nums.length) {
       const sorted = [...nums].sort((a, b) => a - b);
-      stats[col] = {
-        mean: nums.reduce((a, b) => a + b, 0) / nums.length,
-        median: sorted[Math.floor(sorted.length / 2)],
-        mode: nums.sort((a,b) => nums.filter(v=>v===a).length - nums.filter(v=>v===b).length).pop(),
-        isNumeric: true
-      };
+      const n = sorted.length;
+      const mean = nums.reduce((a, b) => a + b, 0) / n;
+      // Median: average of two middle values for even-sized datasets
+      const median = n % 2 === 1
+        ? sorted[Math.floor(n / 2)]
+        : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+      // Mode: most frequent value; if tie, return smallest value; null if all unique
+      const freq = {};
+      nums.forEach(v => freq[v] = (freq[v] || 0) + 1);
+      const maxFreq = Math.max(...Object.values(freq));
+      const modes = Object.entries(freq)
+        .filter(([_, c]) => c === maxFreq)
+        .map(([v]) => parseFloat(v))
+        .sort((a, b) => a - b);
+      const mode = maxFreq === 1 && n > 1 ? null : modes[0];
+      stats[col] = { mean, median, mode, isNumeric: true };
     } else {
       const freq = {};
       vals.forEach(v => freq[v] = (freq[v] || 0) + 1);
-      stats[col] = { mode: Object.entries(freq).sort((a,b)=>b[1]-a[1])[0]?.[0], isNumeric: false };
+      const maxFreq = Math.max(...Object.values(freq));
+      const modes = Object.entries(freq)
+        .filter(([_, c]) => c === maxFreq)
+        .map(([v]) => v)
+        .sort();
+      const mode = maxFreq === 1 && vals.length > 1 ? null : modes[0];
+      stats[col] = { mode, isNumeric: false };
     }
   }
   return rows.map(row => {
@@ -80,16 +96,32 @@ const renameColumns = (rows, mapping) =>
   ));
 
 // Remove rows where column value is beyond N standard deviations from the mean
-const removeOutliers = (rows, column, threshold = 3) => {
+// Uses median absolute deviation (MAD) as default for robustness to outliers
+const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
   const vals = rows.map(r => parseFloat(r[column])).filter(n => !isNaN(n));
   if (vals.length < 4) return rows;
-  const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-  const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
-  if (std === 0) return rows;
+  let center, scale;
+  if (method === 'mad') {
+    const s = [...vals].sort((a,b)=>a-b);
+    const median = s.length % 2 === 1
+      ? s[Math.floor(s.length / 2)]
+      : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+    const absDev = vals.map(v => Math.abs(v - median)).sort((a,b)=>a-b);
+    const madMedian = absDev.length % 2 === 1
+      ? absDev[Math.floor(absDev.length / 2)]
+      : (absDev[absDev.length / 2 - 1] + absDev[absDev.length / 2]) / 2;
+    center = median;
+    scale = madMedian === 0 ? 1 : madMedian * 1.4826; // consistency constant for normal distribution
+  } else {
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
+    center = mean;
+    scale = std === 0 ? 1 : std;
+  }
   return rows.filter(row => {
     const v = parseFloat(row[column]);
     if (isNaN(v)) return true;
-    return Math.abs(v - mean) <= threshold * std;
+    return Math.abs(v - center) <= threshold * scale;
   });
 };
 
@@ -99,11 +131,14 @@ const convertType = (rows, column, targetType) => {
     const val = row[column];
     let converted = val;
     if (targetType === 'numeric') {
-      const n = parseFloat(String(val).replace(/[^0-9.\-]/g, ''));
-      converted = isNaN(n) ? null : n;
+      // Strip leading currency symbols, whitespace, commas — but preserve internal structure
+      const cleaned = String(val).replace(/^[\s$€£¥₹₽]+/, '').replace(/,/g, '').trim();
+      const n = parseFloat(cleaned);
+      converted = isNaN(n) || cleaned === '' ? null : n;
     } else if (targetType === 'integer') {
-      const n = parseInt(String(val).replace(/[^0-9\-]/g, ''), 10);
-      converted = isNaN(n) ? null : n;
+      const cleaned = String(val).replace(/^[\s$€£¥₹₽]+/, '').replace(/,/g, '').trim();
+      const n = parseInt(cleaned, 10);
+      converted = isNaN(n) || cleaned === '' ? null : n;
     } else if (targetType === 'text') {
       converted = val === null || val === undefined ? '' : String(val);
     } else if (targetType === 'date') {
@@ -133,6 +168,7 @@ const standardizeCategories = (rows, column, caseMode = 'title', mapping = {}) =
 };
 
 // Label-encode a categorical column: replace unique values with integers (0-based)
+// WARNING: introduces arbitrary ordinal relationships — use only for tree-based models, not linear models
 const labelEncode = (rows, column) => {
   const unique = [...new Set(rows.map(r => r[column]).filter(v => v !== null && v !== undefined && v !== ''))].sort();
   const map = Object.fromEntries(unique.map((v, i) => [String(v), i]));

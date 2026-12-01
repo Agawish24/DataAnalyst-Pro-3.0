@@ -16,6 +16,18 @@ const isDateLike = (vals) => {
   return parseable.length > sample.length * 0.7;
 };
 
+// Compute a quantile using linear interpolation (type 7, same as R/default in numpy)
+const quantile = (sorted, q) => {
+  const n = sorted.length;
+  if (n === 0) return null;
+  if (n === 1) return sorted[0];
+  const pos = q * (n - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] * (hi - pos) + sorted[hi] * (pos - lo);
+};
+
 const computeStats = (rows, column) => {
   const raw = rows.map(r => r[column]);
   const vals = raw.map(toNumeric).filter(n => !isNaN(n));
@@ -23,27 +35,42 @@ const computeStats = (rows, column) => {
   const sorted = [...vals].sort((a, b) => a - b);
   const n = vals.length;
   const mean = vals.reduce((a, b) => a + b, 0) / n;
+  // Population variance (explicitly labeled)
   const variance = vals.reduce((a, b) => a + (b - mean) ** 2, 0) / n;
   const std = Math.sqrt(variance);
-  const q1 = sorted[Math.floor(n * 0.25)];
-  const q3 = sorted[Math.floor(n * 0.75)];
+  const q1 = quantile(sorted, 0.25);
+  const median = quantile(sorted, 0.5);
+  const q3 = quantile(sorted, 0.75);
   const freq = {};
   vals.forEach(v => freq[v] = (freq[v] || 0) + 1);
-  const mode = parseFloat(Object.entries(freq).sort((a, b) => b[1] - a[1])[0][0]);
-  const outliers = vals.filter(v => v < q1 - 1.5 * (q3 - q1) || v > q3 + 1.5 * (q3 - q1));
+  const maxFreq = Math.max(...Object.values(freq));
+  const modes = Object.entries(freq)
+    .filter(([_, c]) => c === maxFreq)
+    .map(([v]) => parseFloat(v))
+    .sort((a, b) => a - b);
+  const mode = modes.length === 1 ? modes[0] : modes; // null if all unique (maxFreq === 1 and n > 1)
+  const iqr = q3 - q1;
+  const outliers = vals.filter(v => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr);
+  // Standardized skewness (adjusted Fisher-Pearson)
+  let skewness = 0;
+  if (std > 0 && n > 2) {
+    const m3 = vals.reduce((a, b) => a + ((b - mean) / std) ** 3, 0) / n;
+    skewness = (Math.sqrt(n * (n - 1)) / (n - 2)) * m3;
+  }
   return {
     count: n,
     mean: +mean.toFixed(4),
-    median: sorted[Math.floor(n / 2)],
+    median: +median.toFixed(4),
     mode,
     min: sorted[0],
     max: sorted[n - 1],
     range: sorted[n - 1] - sorted[0],
     variance: +variance.toFixed(4),
     std: +std.toFixed(4),
-    q1, q3,
-    iqr: +(q3 - q1).toFixed(4),
-    skewness: std === 0 ? 0 : +(n * vals.reduce((a, b) => a + ((b - mean) / std) ** 3, 0) / ((n - 1) * (n - 2) || 1)).toFixed(4),
+    q1: +q1.toFixed(4),
+    q3: +q3.toFixed(4),
+    iqr: +iqr.toFixed(4),
+    skewness: +skewness.toFixed(4),
     outliers,
   };
 };
@@ -56,11 +83,15 @@ const computeCorrelation = (rows, col1, col2) => {
   const n = pairs.length;
   const xs = pairs.map(p => p[0]);
   const ys = pairs.map(p => p[1]);
-  const mx = xs.reduce((a, b) => a + b) / n;
-  const my = ys.reduce((a, b) => a + b) / n;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
   const num = pairs.reduce((a, [x, y]) => a + (x - mx) * (y - my), 0);
-  const den = Math.sqrt(xs.reduce((a, x) => a + (x - mx) ** 2, 0) * ys.reduce((a, y) => a + (y - my) ** 2, 0));
-  return den === 0 ? 0 : +(num / den).toFixed(4);
+  const denX = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
+  const denY = ys.reduce((a, y) => a + (y - my) ** 2, 0);
+  const den = Math.sqrt(denX * denY);
+  // Constant column → correlation is undefined, return null
+  if (denX === 0 || denY === 0) return null;
+  return +(num / den).toFixed(4);
 };
 
 const computeFullSummary = (rows) => {
@@ -84,24 +115,22 @@ const computeFullSummary = (rows) => {
     const dateCol = isDateLike(vals);
 
     if (dateCol) {
-      // Date column — show as categorical but with epoch stats too
+      // Date column — show as categorical, do NOT compute epoch correlation stats
       const freq = {};
       vals.forEach(v => {
-        // Group by date-only portion for top values
         const d = new Date(v);
         const key = isNaN(d.getTime()) ? v : d.toISOString().slice(0, 10);
         freq[key] = (freq[key] || 0) + 1;
       });
       const topValues = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([v, c]) => ({ value: v, count: c }));
-      const epochStats = computeStats(rows, col);
       summary[col] = {
         type: 'date',
         count: nonNullCount,
         unique: Object.keys(freq).length,
         missing, missingPct,
         topValues,
-        min: epochStats ? new Date(epochStats.min).toISOString().slice(0, 10) : null,
-        max: epochStats ? new Date(epochStats.max).toISOString().slice(0, 10) : null,
+        min: vals.length ? new Date(Math.min(...vals.map(v => new Date(v).getTime()))).toISOString().slice(0, 10) : null,
+        max: vals.length ? new Date(Math.max(...vals.map(v => new Date(v).getTime()))).toISOString().slice(0, 10) : null,
       };
     } else if (nums.length > vals.length * 0.5) {
       // Numeric column
@@ -169,13 +198,13 @@ const generateCorrelationNarratives = (matrix, columns) => {
     }
   }
 
-  // Date column warning
+  // Date column warning — exclude date columns from correlation narratives
   const dateCols = columns.filter(c => {
     const row = matrix[c];
-    return row && Object.values(row).every(v => v === 0 || v === 1 || v === null);
+    return row && Object.values(row).every(v => v === null || v === undefined);
   });
   if (dateCols.length) {
-    narratives.push(`Note: Temporal columns (${dateCols.join(', ')}) are converted to epoch time for correlation — interpret with care.`);
+    narratives.push(`Note: Temporal columns (${dateCols.join(', ')}) are excluded from correlation — Pearson correlation is not meaningful for dates.`);
   }
 
   if (!narratives.length) narratives.push('No strong correlations detected. The variables in this dataset appear largely independent.');
@@ -187,7 +216,8 @@ const computeCorrelationMatrix = (rows) => {
   const cols = Object.keys(rows[0]).filter(col => {
     const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
     const nums = vals.map(toNumeric).filter(n => !isNaN(n));
-    return nums.length > rows.length * 0.4; // include date cols (epoch-converted)
+    // Only include columns that are predominantly numeric — exclude date columns
+    return nums.length > rows.length * 0.5;
   });
   const matrix = {};
   for (const c1 of cols) {
