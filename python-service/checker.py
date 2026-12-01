@@ -7,6 +7,11 @@ Each error: { type, line, language, message, fix }
 
 import re
 
+try:
+    import ast
+except ImportError:
+    ast = None
+
 
 # ════════════════════════════════════════════════════════════════════════════
 # Helpers
@@ -351,10 +356,28 @@ def check_python(code):
     errors = []
     raw_lines = _lines(code)
 
+    # ── Actual Python syntax validation via ast.parse() + compile() ─────────
+    try:
+        if ast:
+            ast.parse(code)
+        compile(code, '<string>', 'exec')
+    except SyntaxError as e:
+        errors.append(_err(e.lineno or 1, 'python',
+            f'Syntax error: {e.msg}',
+            f'Fix the syntax at line {e.lineno}: {e.text.strip() if e.text else ""}'))
+        return errors
+    except (ValueError, TypeError) as e:
+        errors.append(_err(1, 'python',
+            f'Unable to parse Python code: {e}',
+            'Check the code for invalid characters or encoding issues'))
+        return errors
+
     in_async_func = False
     in_func = False
     in_loop = False
     in_class = False
+    # Track indentation depth for scope exit detection
+    indent_stack = [0]
     # Track open paren depth across lines for multi-line defs
     open_parens = 0
 
@@ -376,6 +399,16 @@ def check_python(code):
             in_class = True
         if re.match(r'\s*(for|while)\s+', raw):
             in_loop = True
+            indent_stack.append(current_indent + 1)
+
+        # Pop exited scopes (dedent detection)
+        current_indent = len(raw) - len(raw.lstrip())
+        while len(indent_stack) > 1 and current_indent <= indent_stack[-1]:
+            indent_stack.pop()
+            in_async_func = False
+            in_func = False
+            in_loop = False
+            in_class = False
 
         # ── Missing closing parenthesis in def / class signature ──────────────
         # Detect: def foo(x, y  — no closing paren and no continuation marker

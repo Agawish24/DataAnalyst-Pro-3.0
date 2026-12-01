@@ -1,13 +1,20 @@
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
+import hmac
 import pandas as pd
 import numpy as np
-from sklearn.linear_model import LinearRegression, LogisticRegression
-from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, IsolationForest
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge, Lasso
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, IsolationForest, GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.cluster import KMeans, DBSCAN
-from sklearn.preprocessing import StandardScaler, LabelEncoder
-from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler, LabelEncoder, OneHotEncoder
+from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.metrics import mean_squared_error, r2_score, accuracy_score, classification_report
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.base import clone
+from sklearn.neural_network import MLPClassifier, MLPRegressor
+from sklearn.svm import SVC
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 from statsmodels.tsa.arima.model import ARIMA
 import warnings, time, logging, os as _os
@@ -21,6 +28,7 @@ logging.basicConfig(
 logger = logging.getLogger('python-analytics')
 
 app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024  # 10 MiB request limit
 _cors_origins = [o for o in _os.environ.get('CORS_ORIGINS', '').split(',') if o.strip()]
 CORS(app, origins=_cors_origins if _cors_origins else False, supports_credentials=True)
 
@@ -47,7 +55,7 @@ def verify_internal_key():
     if not _PYTHON_API_KEY:
         return jsonify({'error': 'Service authentication not configured — set PYTHON_SERVICE_API_KEY'}), 503
     incoming = request.headers.get('X-API-Key', '')
-    if incoming != _PYTHON_API_KEY:
+    if not hmac.compare_digest(incoming, _PYTHON_API_KEY or ''):
         return jsonify({'error': 'Unauthorized — missing or invalid X-API-Key'}), 401
     return None
 
@@ -74,7 +82,12 @@ def df_from_rows(rows):
 
 @app.route('/health')
 def health():
-    return jsonify({'status': 'ok', 'service': 'python-analytics'})
+    ready = _PYTHON_API_KEY is not None
+    return jsonify({
+        'status': 'ok' if ready else 'not_ready',
+        'service': 'python-analytics',
+        'auth_configured': ready
+    }), 200 if ready else 503
 
 @app.route('/analytics/regression', methods=['POST'])
 def regression():
@@ -247,7 +260,16 @@ def forecast():
         if not value_col or value_col not in df.columns:
             return jsonify({'error': f'Value column "{value_col}" not found'}), 400
 
-        series = pd.to_numeric(df[value_col], errors='coerce').dropna()
+        # Sort by date column if provided, otherwise use input order
+        if date_col and date_col in df.columns:
+            df_sorted = df.copy()
+            df_sorted['_date_parsed'] = pd.to_datetime(df_sorted[date_col], errors='coerce')
+            df_sorted = df_sorted.sort_values('_date_parsed').dropna(subset=['_date_parsed'])
+            series = pd.to_numeric(df_sorted[value_col], errors='coerce').dropna()
+            date_index = df_sorted['_date_parsed'].reset_index(drop=True)
+        else:
+            series = pd.to_numeric(df[value_col], errors='coerce').dropna()
+            date_index = None
         if len(series) < 4:
             return jsonify({'error': 'Need at least 4 data points for forecasting'}), 400
 
@@ -262,12 +284,13 @@ def forecast():
             forecast_vals = fitted.forecast(periods)
             conf_int = None
 
-        historical = [{'index': int(i), 'value': float(v)} for i, v in enumerate(series.values[-50:])]
+        historical = [{'index': int(i), 'value': float(v), 'date': str(date_index.iloc[i]) if date_index is not None else None} for i, v in enumerate(series.values[-50:])]
         forecast_list = [{'index': int(len(series) + i), 'value': round(float(v), 4)} for i, v in enumerate(forecast_vals)]
 
         return jsonify({
             'method': method,
             'value_column': value_col,
+            'date_column': date_col,
             'historical': historical,
             'forecast': forecast_list,
             'periods': periods
@@ -473,7 +496,8 @@ def prophet_forecast():
     except ImportError:
         return jsonify({'error': 'Prophet not installed'}), 501
     except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        logger.exception('prophet-forecast error')
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @app.route('/prescriptive', methods=['POST'])
@@ -584,7 +608,12 @@ def prescriptive():
             'current_mean': round(current_mean, 4),
             'current_best': round(current_best, 4),
             'predicted_optimal': round(predicted_optimal, 4),
-            'improvement_pct': round((predicted_optimal - current_mean) / (abs(current_mean) + 1e-9) * 100, 2),
+            'improvement_pct': round(
+                (predicted_optimal - current_mean) / (abs(current_mean) + 1e-9) * 100
+                if optimize_for == 'maximize'
+                else (current_mean - predicted_optimal) / (abs(current_mean) + 1e-9) * 100,
+                2
+            ),
             'feature_importance': importances.round(4).to_dict(),
             'recommendations': recommendations,
             'model': 'RandomForest',
@@ -695,81 +724,105 @@ def automl():
         target_col = body.get('target_col')
         feature_cols = body.get('feature_cols', [])
         task_type = body.get('task_type', 'classification')
+        max_workers = int(body.get('max_workers', 1))  # Limit CPU usage
 
         df = df_from_rows(data)
         if target_col not in df.columns:
             return jsonify({'error': f'Target column "{target_col}" not found'}), 400
 
+        # Never include target as a feature
+        all_feature_cols = [c for c in df.columns if c != target_col]
         if not feature_cols:
-            feature_cols = [c for c in df.columns if c != target_col]
+            feature_cols = all_feature_cols
+        else:
+            feature_cols = [c for c in feature_cols if c in all_feature_cols and c in df.columns]
 
-        # Only keep numeric-ish feature cols (encode objects)
-        valid_feature_cols = [c for c in feature_cols if c in df.columns]
-        df_clean = df[valid_feature_cols + [target_col]].dropna()
+        if not feature_cols:
+            return jsonify({'error': 'No valid feature columns provided'}), 400
+
+        df_clean = df[feature_cols + [target_col]].dropna()
         if len(df_clean) < 20:
             return jsonify({'error': 'Need at least 20 rows for AutoML'}), 400
 
-        X = df_clean[valid_feature_cols].copy()
+        X = df_clean[feature_cols].copy()
         y = df_clean[target_col].copy()
 
-        # Encode categoricals in X
-        encoders = {}
-        for col in X.columns:
-            if X[col].dtype == object or not pd.api.types.is_numeric_dtype(X[col]):
-                le = LabelEncoder()
-                X[col] = le.fit_transform(X[col].astype(str))
-                encoders[col] = list(le.classes_)
+        # Identify column types for preprocessing
+        numeric_cols = [c for c in feature_cols if pd.api.types.is_numeric_dtype(df_clean[c])]
+        categorical_cols = [c for c in feature_cols if c not in numeric_cols]
 
-        X = X.apply(pd.to_numeric, errors='coerce').fillna(0)
+        # Build preprocessing pipeline (fit inside each CV fold — no leakage)
+        numeric_transformer = Pipeline(steps=[
+            ('imputer', SimpleImputer(strategy='median')),
+            ('scaler', StandardScaler())
+        ])
+        categorical_transformer = Pipeline(steps=[
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+        ])
+        preprocessor = ColumnTransformer(transformers=[
+            ('num', numeric_transformer, numeric_cols),
+            ('cat', categorical_transformer, categorical_cols)
+        ], remainder='drop')
 
-        scaler = StandardScaler()
-        X_scaled = scaler.fit_transform(X)
-
-        # ── Try XGBoost ────────────────────────────────────────────────────
-        xgb_cls, xgb_reg = None, None
-        try:
-            import xgboost as xgb
-            xgb_cls = xgb.XGBClassifier(n_estimators=50, max_depth=4, random_state=42,
-                                         eval_metric='logloss', verbosity=0)
-            xgb_reg = xgb.XGBRegressor(n_estimators=50, max_depth=4, random_state=42, verbosity=0)
-        except ImportError:
-            pass
-
+        # Encode target for classification
         if task_type == 'classification':
-            y_enc = LabelEncoder()
-            y = y_enc.fit_transform(y.astype(str))
-            models = {
-                'Random Forest':       (RandomForestClassifier(n_estimators=60, random_state=42), X),
-                'Gradient Boosting':   (GradientBoostingClassifier(n_estimators=60, random_state=42), X),
-                'Logistic Regression': (LogisticRegression(max_iter=500, random_state=42), X_scaled),
-                'Neural Network':      (MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=200, random_state=42), X_scaled),
-                'SVM':                 (SVC(kernel='rbf', random_state=42), X_scaled),
-            }
-            if xgb_cls:
-                models['XGBoost'] = (xgb_cls, X)
+            y_enc = LabelEncoder().fit_transform(y.astype(str))
+            # Check for rare classes that would break CV
+            class_counts = pd.Series(y_enc).value_counts()
+            min_class_count = class_counts.min()
+            cv_folds = max(2, min(5, len(df_clean) // 10))
+            if min_class_count < cv_folds:
+                cv_folds = max(2, min_class_count)
+                if cv_folds < 2:
+                    return jsonify({'error': 'Too few samples per class for cross-validation'}), 400
             scoring = 'accuracy'
         else:
-            y = pd.to_numeric(y, errors='coerce').fillna(float(y.mode()[0]) if not pd.to_numeric(y, errors='coerce').notna().all() else 0)
-            models = {
-                'Random Forest':     (RandomForestRegressor(n_estimators=60, random_state=42), X),
-                'Gradient Boosting': (GradientBoostingRegressor(n_estimators=60, random_state=42), X),
-                'Ridge Regression':  (Ridge(), X_scaled),
-                'Lasso Regression':  (Lasso(), X_scaled),
-                'Neural Network':    (MLPRegressor(hidden_layer_sizes=(64, 32), max_iter=200, random_state=42), X_scaled),
-            }
-            if xgb_reg:
-                models['XGBoost'] = (xgb_reg, X)
+            y_enc = pd.to_numeric(y, errors='coerce')
+            if y_enc.isna().all():
+                return jsonify({'error': 'Target column has no numeric values'}), 400
+            y_enc = y_enc.fillna(float(y_enc.mode()[0]) if not y_enc.mode().empty else 0).values
+            cv_folds = max(2, min(5, len(df_clean) // 10))
             scoring = 'r2'
+
+        # Define models wrapped in pipelines (preprocessing inside CV)
+        if task_type == 'classification':
+            base_models = {
+                'Random Forest': RandomForestClassifier(n_estimators=60, random_state=42),
+                'Gradient Boosting': GradientBoostingClassifier(n_estimators=60, random_state=42),
+                'Logistic Regression': LogisticRegression(max_iter=500, random_state=42),
+                'Neural Network': MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=200, random_state=42),
+                'SVM': SVC(kernel='rbf', random_state=42),
+            }
+        else:
+            base_models = {
+                'Random Forest': RandomForestRegressor(n_estimators=60, random_state=42),
+                'Gradient Boosting': GradientBoostingRegressor(n_estimators=60, random_state=42),
+                'Ridge Regression': Ridge(),
+                'Lasso Regression': Lasso(),
+                'Neural Network': MLPRegressor(hidden_layer_sizes=(64, 32), max_iter=200, random_state=42),
+            }
+
+        # Try XGBoost (optional)
+        try:
+            import xgboost as xgb
+            if task_type == 'classification':
+                base_models['XGBoost'] = xgb.XGBClassifier(n_estimators=50, max_depth=4, random_state=42, eval_metric='logloss', verbosity=0)
+            else:
+                base_models['XGBoost'] = xgb.XGBRegressor(n_estimators=50, max_depth=4, random_state=42, verbosity=0)
+        except ImportError:
+            pass
 
         all_scores = {}
         model_details = {}
         best_model_name = None
         best_score = -999
-        cv_folds = max(2, min(5, len(df_clean) // 10))
 
-        for name, (model, use_X) in models.items():
+        for name, model in base_models.items():
+            # Wrap in pipeline: preprocess inside each CV fold
+            pipe = Pipeline(steps=[('preprocessor', preprocessor), ('model', model)])
             try:
-                cv_scores = cross_val_score(model, use_X, y, cv=cv_folds, scoring=scoring, n_jobs=-1)
+                cv_scores = cross_val_score(pipe, X, y_enc, cv=cv_folds, scoring=scoring, n_jobs=max_workers)
                 mean_score = float(np.mean(cv_scores))
                 std_score = float(np.std(cv_scores))
                 all_scores[name] = round(mean_score, 4)
@@ -786,24 +839,25 @@ def automl():
                 all_scores[name] = None
                 model_details[name] = {'error': str(model_err)}
 
-        # ── Fit winner for feature importance ─────────────────────────────
+        # Fit winner on full data for feature importance
         feature_importance = {}
         if best_model_name:
-            best_model_obj, use_X_fi = models[best_model_name]
+            best_pipe = Pipeline(steps=[('preprocessor', clone(preprocessor)), ('model', clone(base_models[best_model_name]))])
             try:
-                best_model_obj.fit(use_X_fi, y)
-                if hasattr(best_model_obj, 'feature_importances_'):
-                    fi = best_model_obj.feature_importances_
+                best_pipe.fit(X, y_enc)
+                model_step = best_pipe.named_steps['model']
+                if hasattr(model_step, 'feature_importances_'):
+                    fi = model_step.feature_importances_
                     total = fi.sum() or 1
-                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(valid_feature_cols, fi)}
-                elif hasattr(best_model_obj, 'coef_'):
-                    coef = np.abs(best_model_obj.coef_).flatten() if best_model_obj.coef_.ndim > 1 else np.abs(best_model_obj.coef_)
+                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(feature_cols, fi)}
+                elif hasattr(model_step, 'coef_'):
+                    coef = np.abs(model_step.coef_).flatten() if model_step.coef_.ndim > 1 else np.abs(model_step.coef_)
                     total = coef.sum() or 1
-                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(valid_feature_cols, coef)}
+                    feature_importance = {col: round(float(imp / total), 4) for col, imp in zip(feature_cols, coef)}
             except Exception:
                 pass
 
-        # ── Runner-up gap ──────────────────────────────────────────────────
+        # Runner-up gap
         ranked = sorted([(n, s) for n, s in all_scores.items() if s is not None], key=lambda x: x[1], reverse=True)
         winner_gap = None
         if len(ranked) >= 2:
@@ -818,10 +872,10 @@ def automl():
             'model_details': model_details,
             'feature_importance': feature_importance,
             'sample_size': len(df_clean),
-            'features_used': valid_feature_cols,
+            'features_used': feature_cols,
             'cv_folds': cv_folds,
             'winner_gap': winner_gap,
-            'models_compared': len(models),
+            'models_compared': len(base_models),
             'recommendation': f'Best: {best_model_name} ({scoring}={round(best_score, 3)}). {"Accuracy ≥0.8 is strong." if scoring=="accuracy" else "R² ≥0.7 is strong."}'
         })
     except Exception as e:
@@ -845,8 +899,12 @@ def anomaly_stream():
         scores = []
 
         for i in range(len(series)):
+            # Use previous window only (exclude current observation from baseline)
             start = max(0, i - window)
-            window_data = series[start:i + 1]
+            window_data = series[start:i]  # Exclude current observation
+            if len(window_data) == 0:
+                scores.append(0.0)
+                continue
             mean = float(np.mean(window_data))
             std = float(np.std(window_data)) if len(window_data) > 1 else 0.0
             z = abs(series[i] - mean) / (std + 1e-9)
@@ -1293,6 +1351,7 @@ def bias_check():
         target_col = body.get('target_col', '')
         protected_col = body.get('protected_col', '')
         feature_cols = body.get('feature_cols', [])
+        positive_class = body.get('positive_class', '')  # Optional: specify which class is "positive"
 
         df = pd.DataFrame(rows)
         ok, err = validate_df(df, min_rows=20, context='bias_check')
@@ -1303,6 +1362,12 @@ def bias_check():
         if protected_col not in df.columns:
             return jsonify({'error': f'Protected column "{protected_col}" not found'}), 400
 
+        # Enforce binary classification
+        y_raw = df[target_col].astype(str)
+        unique_classes = y_raw.unique()
+        if len(unique_classes) != 2:
+            return jsonify({'error': 'Bias check requires a binary target column (exactly 2 unique values)'}), 400
+
         df = df.dropna(subset=[target_col, protected_col]).copy()
         if not feature_cols:
             feature_cols = [c for c in df.columns if c not in [target_col, protected_col]]
@@ -1310,42 +1375,75 @@ def bias_check():
         if not feature_cols:
             return jsonify({'error': 'Need at least one feature column beyond target and protected columns'}), 400
 
+        # Never include protected column as a feature
+        feature_cols = [c for c in feature_cols if c != protected_col]
+        if not feature_cols:
+            return jsonify({'error': 'All feature columns are the protected column or target'}), 400
+
         X = df[feature_cols].copy()
         for col in X.select_dtypes(include='object').columns:
             X[col] = LabelEncoder().fit_transform(X[col].astype(str))
         X = X.fillna(X.mean(numeric_only=True)).fillna(0)
 
-        le_y = LabelEncoder()
-        y_enc = le_y.fit_transform(df[target_col].astype(str))
-        model = RandomForestClassifier(n_estimators=80, random_state=42)
-        model.fit(X, y_enc)
-        y_pred = model.predict(X)
+        # Determine positive class
+        if positive_class and positive_class in unique_classes:
+            pos_class_str = positive_class
+        else:
+            # Default: the class with higher base rate is "positive"
+            class_counts = y_raw.value_counts()
+            pos_class_str = class_counts.idxmax()
 
-        groups = df[protected_col].unique()
+        le_y = LabelEncoder()
+        y_enc = le_y.fit_transform(y_raw)
+        # Map: positive class → 1, negative class → 0
+        pos_label_enc = int(le_y.transform([pos_class_str])[0])
+        y_binary = (y_enc == pos_label_enc).astype(int)
+
+        # Train/test split for fair evaluation
+        from sklearn.model_selection import train_test_split
+        if len(df) < 40:
+            return jsonify({'error': 'Need at least 40 rows for reliable bias check with train/test split'}), 400
+
+        X_train, X_test, y_train, y_test, groups_train, groups_test = train_test_split(
+            X, y_binary, df[protected_col].values, test_size=0.3, random_state=42, stratify=y_binary
+        )
+
+        model = RandomForestClassifier(n_estimators=80, random_state=42)
+        model.fit(X_train, y_train)
+        y_pred = model.predict(X_test)
+
+        groups = np.unique(groups_test)
         group_metrics = []
         for grp in groups:
-            mask = (df[protected_col] == grp).values
-            grp_y = y_enc[mask]
+            mask = (groups_test == grp)
+            grp_y = y_binary[mask]
             grp_pred = y_pred[mask]
             if len(grp_pred) == 0:
                 continue
             pos_rate = float(grp_pred.mean())
             tpr = float(((grp_pred == 1) & (grp_y == 1)).sum() / grp_y.sum()) if grp_y.sum() > 0 else 0.0
+            fpr = float(((grp_pred == 1) & (grp_y == 0)).sum() / (len(grp_y) - grp_y.sum())) if (len(grp_y) - grp_y.sum()) > 0 else 0.0
             acc = float((grp_pred == grp_y).mean())
             group_metrics.append({
                 'group': str(grp),
                 'count': int(mask.sum()),
                 'positive_rate': round(pos_rate, 4),
                 'true_positive_rate': round(tpr, 4),
+                'false_positive_rate': round(fpr, 4),
                 'accuracy': round(acc, 4),
             })
 
         pos_rates = [g['positive_rate'] for g in group_metrics]
         tprs = [g['true_positive_rate'] for g in group_metrics]
+        fprs = [g['false_positive_rate'] for g in group_metrics]
         max_pos, min_pos = (max(pos_rates), min(pos_rates)) if pos_rates else (1, 1)
         disparate_impact = round(min_pos / max_pos, 4) if max_pos > 0 else 1.0
         dp_diff = round(max_pos - min_pos, 4)
-        eo_diff = round(max(tprs) - min(tprs), 4) if len(tprs) > 1 else 0.0
+
+        # Equalized odds: max difference in TPR AND FPR across groups
+        tpr_diff = round(max(tprs) - min(tprs), 4) if len(tprs) > 1 else 0.0
+        fpr_diff = round(max(fprs) - min(fprs), 4) if len(fprs) > 1 else 0.0
+        eo_diff = round(max(tpr_diff, fpr_diff), 4)
 
         fairness_score = int(max(0, min(100, 100 - dp_diff * 100 - eo_diff * 50)))
         verdict = 'FAIR' if disparate_impact >= 0.8 and dp_diff < 0.1 else ('POTENTIAL_BIAS' if disparate_impact >= 0.6 else 'BIASED')
@@ -1356,7 +1454,7 @@ def bias_check():
         if dp_diff > 0.1:
             recs.append(f'Demographic parity diff {dp_diff:.2f}. Apply post-processing calibration or fairness-aware algorithm.')
         if eo_diff > 0.1:
-            recs.append(f'Equalized odds diff {eo_diff:.2f}. Consider threshold optimization per group.')
+            recs.append(f'Equalized odds diff {eo_diff:.2f} (TPR diff: {tpr_diff:.2f}, FPR diff: {fpr_diff:.2f}). Consider threshold optimization per group.')
         if not recs:
             recs.append('No significant bias detected. Monitor continuously as new data arrives.')
 
@@ -1366,7 +1464,10 @@ def bias_check():
                 'disparate_impact': disparate_impact,
                 'demographic_parity_diff': dp_diff,
                 'equalized_odds_diff': eo_diff,
+                'true_positive_rate_diff': tpr_diff,
+                'false_positive_rate_diff': fpr_diff,
                 'overall_positive_rate': round(float(y_pred.mean()), 4),
+                'positive_class': pos_class_str,
                 'fairness_score': fairness_score,
                 'verdict': verdict,
             },
@@ -1551,11 +1652,15 @@ def benchmark():
         from sklearn.svm import SVC, SVR
         from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
         from sklearn.linear_model import Ridge, Lasso
+        from sklearn.pipeline import Pipeline
+        from sklearn.compose import ColumnTransformer
+        from sklearn.impute import SimpleImputer
         body = request.get_json() or {}
         rows = body.get('rows', [])
         target_col = body.get('target_col', '')
         feature_cols = body.get('feature_cols', [])
         task_type = body.get('task_type', 'auto')
+        max_workers = int(body.get('max_workers', 1))
 
         df = pd.DataFrame(rows)
         ok, err = validate_df(df, min_rows=10, context='benchmark')
@@ -1564,79 +1669,126 @@ def benchmark():
         if target_col not in df.columns:
             return jsonify({'error': f'Target column "{target_col}" not found'}), 400
 
-        df = df.dropna(subset=[target_col])
+        # Never include target as feature
+        all_feature_cols = [c for c in df.columns if c != target_col]
         if not feature_cols:
-            feature_cols = [c for c in df.columns if c != target_col]
-        feature_cols = [c for c in feature_cols if c in df.columns]
+            feature_cols = all_feature_cols
+        else:
+            feature_cols = [c for c in feature_cols if c in all_feature_cols and c in df.columns]
 
+        if not feature_cols:
+            return jsonify({'error': 'No valid feature columns provided'}), 400
+
+        df = df.dropna(subset=[target_col])
         X = df[feature_cols].copy()
         y = df[target_col].copy()
-        for col in X.select_dtypes(include='object').columns:
-            X[col] = LabelEncoder().fit_transform(X[col].astype(str))
-        X = X.fillna(X.mean(numeric_only=True)).fillna(0)
+
+        # Identify column types for preprocessing
+        numeric_cols = [c for c in feature_cols if pd.api.types.is_numeric_dtype(df[c])]
+        categorical_cols = [c for c in feature_cols if c not in numeric_cols]
+
+        # Build preprocessing pipeline (fit inside each CV fold — no leakage)
+        numeric_transformer = Pipeline(steps=[
+            ('imputer', SimpleImputer(strategy='median')),
+            ('scaler', StandardScaler())
+        ])
+        categorical_transformer = Pipeline(steps=[
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+        ])
+        preprocessor = ColumnTransformer(transformers=[
+            ('num', numeric_transformer, numeric_cols),
+            ('cat', categorical_transformer, categorical_cols)
+        ], remainder='drop')
 
         if task_type == 'auto':
-            task_type = 'classification' if (y.nunique() <= 10 or not pd.to_numeric(y, errors='coerce').notna().all()) else 'regression'
+            y_numeric = pd.to_numeric(y, errors='coerce')
+            task_type = 'classification' if (y.nunique() <= 10 or y_numeric.isna().all()) else 'regression'
 
         if task_type == 'classification':
             y_enc = LabelEncoder().fit_transform(y.astype(str))
-            models = {
+            class_counts = pd.Series(y_enc).value_counts()
+            min_class_count = class_counts.min()
+            cv_n = max(2, min(3, len(df) // 50))
+            if min_class_count < cv_n:
+                cv_n = max(2, min_class_count)
+                if cv_n < 2:
+                    return jsonify({'error': 'Too few samples per class for cross-validation'}), 400
+            scoring = 'accuracy'
+            base_models = {
                 'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42),
                 'Gradient Boosting': GradientBoostingClassifier(n_estimators=50, random_state=42),
                 'Logistic Regression': LogisticRegression(max_iter=300, random_state=42),
                 'SVM': SVC(random_state=42),
             }
-            scoring = 'accuracy'
         else:
             y_enc = pd.to_numeric(y, errors='coerce').fillna(0).values
-            models = {
+            cv_n = max(2, min(3, len(df) // 50))
+            scoring = 'r2'
+            base_models = {
                 'Random Forest': RandomForestRegressor(n_estimators=100, random_state=42),
                 'Gradient Boosting': GradientBoostingRegressor(n_estimators=50, random_state=42),
                 'Ridge Regression': Ridge(),
                 'Lasso Regression': Lasso(),
             }
-            scoring = 'r2'
 
-        scaler = StandardScaler()
-        X_sc = scaler.fit_transform(X)
         results = []
-        for mname, model in models.items():
+        for mname, model in base_models.items():
+            # Wrap in pipeline: preprocess inside each CV fold
+            pipe = Pipeline(steps=[('preprocessor', preprocessor), ('model', model)])
             t0 = time.time()
-            model.fit(X_sc, y_enc)
-            fit_t = round(time.time() - t0, 4)
+            try:
+                pipe.fit(X, y_enc)
+                fit_t = round(time.time() - t0, 4)
+            except Exception as e:
+                logger.exception(f'benchmark fit error for {mname}')
+                results.append({
+                    'model': mname, 'fit_time_s': 0, 'predict_time_s': 0,
+                    'cv_score': None, 'cv_std': None,
+                    'rows_per_second': 0, 'error': str(e)
+                })
+                continue
 
             t0 = time.time()
-            model.predict(X_sc[:100])
-            pred_t = round(time.time() - t0, 4)
+            try:
+                pipe.predict(X.iloc[:100])
+                pred_t = round(time.time() - t0, 4)
+            except Exception:
+                pred_t = 0
 
             try:
-                cv_n = min(3, max(2, len(X) // 50))
-                scores = cross_val_score(model, X_sc, y_enc, cv=cv_n, scoring=scoring)
+                scores = cross_val_score(pipe, X, y_enc, cv=cv_n, scoring=scoring, n_jobs=max_workers)
                 cv_mean, cv_std = round(float(scores.mean()), 4), round(float(scores.std()), 4)
-            except Exception:
-                cv_mean, cv_std = 0.0, 0.0
+                cv_failed = False
+            except Exception as e:
+                logger.exception(f'benchmark CV error for {mname}')
+                cv_mean, cv_std = None, None
+                cv_failed = True
 
             results.append({
                 'model': mname, 'fit_time_s': fit_t, 'predict_time_s': pred_t,
                 'cv_score': cv_mean, 'cv_std': cv_std,
+                'cv_failed': cv_failed,
                 'rows_per_second': int(len(X) / fit_t) if fit_t > 0 else 0,
             })
 
-        results.sort(key=lambda x: x['cv_score'], reverse=True)
+        # Sort: failed models last, then by score descending
+        results.sort(key=lambda x: (x['cv_score'] is None, -(x['cv_score'] or 0)))
         return jsonify({
-            'results': results, 'best_model': results[0]['model'] if results else None,
+            'results': results,
+            'best_model': results[0]['model'] if results and results[0]['cv_score'] is not None else None,
             'task_type': task_type, 'n_rows': len(df), 'n_features': len(feature_cols), 'metric': scoring,
         })
     except Exception as e:
-        import traceback
-        return jsonify({'error': str(e), 'trace': traceback.format_exc()}), 500
+        logger.exception('benchmark error')
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ── Causal Inference (ATE via IPW + regression) ───────────────────────────────
 @app.route('/causal', methods=['POST'])
 def causal():
     try:
-        from sklearn.linear_model import LinearRegression
+        from sklearn.linear_model import LogisticRegression, LinearRegression
         body = request.get_json() or {}
         rows = body.get('rows', [])
         treatment_col = body.get('treatment_col', '')
@@ -1657,65 +1809,131 @@ def causal():
             control_cols = [c for c in df.columns if c not in [treatment_col, outcome_col]]
         control_cols = [c for c in control_cols if c in df.columns]
 
-        t_vals = pd.to_numeric(df[treatment_col], errors='coerce').fillna(0)
-        if t_vals.nunique() <= 1:
-            return jsonify({'error': f'Treatment column "{treatment_col}" has no variation (all values are identical). Cannot perform causal inference.'}), 400
-        T = (t_vals > t_vals.median()).astype(int).values
-        Y = pd.to_numeric(df[outcome_col], errors='coerce').fillna(0).values
+        # Validate treatment is binary
+        t_vals = pd.to_numeric(df[treatment_col], errors='coerce')
+        valid_t = t_vals.dropna()
+        unique_t = sorted(valid_t.unique())
+        if len(unique_t) != 2:
+            return jsonify({'error': f'Treatment column must be binary (exactly 2 unique values), found {len(unique_t)}'}), 400
+        T = (t_vals == unique_t[1]).astype(int).values  # Second unique value = treated
 
-        t_mask = T == 1; c_mask = T == 0
-        naive_ate = round(float(Y[t_mask].mean() - Y[c_mask].mean()), 4) if t_mask.sum() > 0 and c_mask.sum() > 0 else 0.0
+        # Validate outcome is numeric, drop invalid rows instead of filling with 0
+        Y_raw = pd.to_numeric(df[outcome_col], errors='coerce')
+        valid_outcome = Y_raw.notna()
+        if valid_outcome.sum() < 20:
+            return jsonify({'error': 'Outcome column has too few valid numeric values'}), 400
+
+        # Keep only rows with valid treatment and outcome
+        valid_mask = t_vals.notna() & valid_outcome
+        df_valid = df[valid_mask].copy()
+        T = T[valid_mask]
+        Y = Y_raw[valid_mask].values
+
+        t_mask = T == 1
+        c_mask = T == 0
+        n_treated = int(t_mask.sum())
+        n_control = int(c_mask.sum())
+
+        if n_treated == 0 or n_control == 0:
+            return jsonify({'error': 'Treatment or control group is empty after validation'}), 400
+
+        naive_ate = round(float(Y[t_mask].mean() - Y[c_mask].mean()), 4)
 
         ipw_ate, reg_ate = naive_ate, naive_ate
+        ipw_failed, reg_failed = False, False
+        ps_mean_treated, ps_mean_control = None, None
+
         if control_cols:
-            Xc = df[control_cols].copy()
+            Xc = df_valid[control_cols].copy()
             for col in Xc.select_dtypes(include='object').columns:
                 Xc[col] = LabelEncoder().fit_transform(Xc[col].astype(str))
             Xc = Xc.fillna(Xc.mean(numeric_only=True)).fillna(0).values
             try:
                 prop = LogisticRegression(max_iter=200, random_state=42)
                 prop.fit(Xc, T)
-                ps = np.clip(prop.predict_proba(Xc)[:, 1], 0.05, 0.95)
+                ps = prop.predict_proba(Xc)[:, 1]
+                ps = np.clip(ps, 0.05, 0.95)
+                ps_mean_treated = round(float(ps[T == 1].mean()), 4) if (T == 1).any() else None
+                ps_mean_control = round(float(ps[T == 0].mean()), 4) if (T == 0).any() else None
+
+                # Check overlap: no extreme propensity scores
+                if ps.min() < 0.01 or ps.max() > 0.99:
+                    return jsonify({'error': 'Poor overlap: propensity scores near 0 or 1. Causal inference may be unreliable.'}), 400
+
                 w = T / ps - (1 - T) / (1 - ps)
                 ipw_ate = round(float((w * Y).mean()), 4)
+
                 Xf = np.column_stack([Xc, T.reshape(-1, 1)])
                 om = LinearRegression(); om.fit(Xf, Y)
                 Xt1 = np.column_stack([Xc, np.ones((len(Xc), 1))])
                 Xt0 = np.column_stack([Xc, np.zeros((len(Xc), 1))])
                 reg_ate = round(float((om.predict(Xt1) - om.predict(Xt0)).mean()), 4)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.exception(f'causal adjustment error: {e}')
+                ipw_failed = True
+                reg_failed = True
 
+        # Bootstrap CI using naive ATE (with seeded RNG for reproducibility)
+        rng = np.random.RandomState(42)
         boot = []
         for _ in range(300):
-            idx = np.random.choice(len(df), len(df), replace=True)
+            idx = rng.choice(len(df_valid), len(df_valid), replace=True)
             tb, yb = T[idx], Y[idx]
             if tb.sum() > 0 and (1 - tb).sum() > 0:
                 boot.append(yb[tb == 1].mean() - yb[tb == 0].mean())
-        ci_low = round(float(np.percentile(boot, 2.5)), 4) if boot else naive_ate
-        ci_high = round(float(np.percentile(boot, 97.5)), 4) if boot else naive_ate
+
+        if boot:
+            ci_low = round(float(np.percentile(boot, 2.5)), 4)
+            ci_high = round(float(np.percentile(boot, 97.5)), 4)
+            ci_method = 'bootstrap_naive'
+        else:
+            ci_low, ci_high = naive_ate, naive_ate
+            ci_method = 'none'
 
         cov_balance = []
         for col in control_cols[:8]:
-            if col in df.columns:
-                vals = pd.to_numeric(df[col], errors='coerce').fillna(0).values
+            if col in df_valid.columns:
+                vals = pd.to_numeric(df_valid[col], errors='coerce').fillna(0).values
                 tm, cm = float(vals[t_mask].mean()), float(vals[c_mask].mean())
                 psd = float(vals.std()) if vals.std() > 0 else 1
+                std_diff = round((tm - cm) / psd, 4)
                 cov_balance.append({
                     'covariate': col, 'treated_mean': round(tm, 4), 'control_mean': round(cm, 4),
-                    'std_diff': round((tm - cm) / psd, 4), 'balanced': abs((tm - cm) / psd) < 0.1,
+                    'std_diff': std_diff, 'balanced': abs(std_diff) < 0.1,
                 })
 
         direction = 'positive' if naive_ate > 0 else ('negative' if naive_ate < 0 else 'neutral')
-        interp = (f'Estimated causal effect of "{treatment_col}" on "{outcome_col}": {naive_ate:+.4f} (IPW: {ipw_ate:+.4f}, Regression: {reg_ate:+.4f}). '
-                  f'95% CI: [{ci_low:.4f}, {ci_high:.4f}]. Effect is {direction}.')
+        interp = (f'Estimated causal effect of "{treatment_col}" on "{outcome_col}": {naive_ate:+.4f} '
+                  f'(naive ATE, observational). ')
+
+        if not ipw_failed:
+            interp += f'IPW-adjusted: {ipw_ate:+.4f}. '
+        else:
+            interp += 'IPW adjustment failed. '
+
+        if not reg_failed:
+            interp += f'Regression-adjusted: {reg_ate:+.4f}. '
+
+        interp += f'95% CI (bootstrap): [{ci_low:+.4f}, {ci_high:+.4f}]. '
+        interp += f'Effect is {direction}. '
+        interp += '⚠️ This is observational data — association does not imply causation. Results depend on unconfoundedness assumption.'
 
         return jsonify({
             'treatment_col': treatment_col, 'outcome_col': outcome_col,
-            'n_treated': int(t_mask.sum()), 'n_control': int(c_mask.sum()),
-            'ate_estimates': {'naive_ate': naive_ate, 'ipw_ate': ipw_ate, 'regression_ate': reg_ate},
-            'confidence_interval': {'lower': ci_low, 'upper': ci_high, 'level': 0.95},
+            'n_treated': n_treated, 'n_control': n_control,
+            'ate_estimates': {
+                'naive_ate': naive_ate,
+                'ipw_ate': ipw_ate if not ipw_failed else None,
+                'regression_ate': reg_ate if not reg_failed else None,
+                'ipw_failed': ipw_failed,
+                'reg_failed': reg_failed,
+            },
+            'confidence_interval': {'lower': ci_low, 'upper': ci_high, 'level': 0.95, 'method': ci_method},
             'effect_direction': direction,
+            'propensity_score': {
+                'mean_treated': ps_mean_treated,
+                'mean_control': ps_mean_control,
+            },
             'covariate_balance': cov_balance,
             'interpretation': interp,
         })
@@ -1725,4 +1943,5 @@ def causal():
 
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=8000, debug=False)
+    port = int(_os.environ.get('PORT', 8000))
+    app.run(host='0.0.0.0', port=port, debug=False)
