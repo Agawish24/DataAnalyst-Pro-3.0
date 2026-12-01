@@ -78,9 +78,18 @@ const validateReadOnlySql = (input) => {
   if (!/^SELECT\b/i.test(normalized)) {
     return { ok: false, error: 'Only SELECT statements are allowed; WITH and other statement types are disabled' };
   }
-  const tableRefs = [...normalized.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_$]*)/gi)];
-  if (tableRefs.some(match => match[1].toLowerCase() !== 'dataset') ||
-      /\b(?:FROM|JOIN)\s*(?:\(|[\"])/i.test(normalized) ||
+  const tableRefs = [...normalized.matchAll(/\b(?:FROM|JOIN)\s+/gi)];
+  const invalidTableReference = tableRefs.some((match) => {
+    let position = match.index + match[0].length;
+    while (/\s/.test(input[position] || '')) position++;
+    if (input[position] === '"') return true; // quoted table names are intentionally unsupported
+    const table = input.slice(position).match(/^([A-Za-z_][A-Za-z0-9_$]*)/);
+    if (!table || table[1].toLowerCase() !== 'dataset') return true;
+    position += table[1].length;
+    while (/\s/.test(input[position] || '')) position++;
+    return input[position] === '.'; // disallow schema-qualified references
+  });
+  if (invalidTableReference ||
       /\bFROM\s+dataset(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s*,/i.test(normalized)) {
     return { ok: false, error: 'Queries may only read the selected dataset using FROM dataset or JOIN dataset' };
   }
