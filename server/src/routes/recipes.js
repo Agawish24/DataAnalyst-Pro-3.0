@@ -83,23 +83,36 @@ router.post('/:id/apply/:datasetId', authenticate, requireDatasetOwner('datasetI
 
     for (const step of steps) rows = applyStep(rows, step);
 
-    // Save back
-    if (rows.length) {
-      const cols = Object.keys(rows[0]);
-      await pool.query(`TRUNCATE data_${req.params.datasetId}`);
-      const batchSize = 500;
-      for (let i = 0; i < rows.length; i += batchSize) {
-        const batch = rows.slice(i, i + batchSize);
-        const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-        const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-        await pool.query(`INSERT INTO data_${req.params.datasetId} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${vals}`, params);
+    // Replace the dataset and record the application atomically, including empty results.
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`TRUNCATE data_${req.params.datasetId}`);
+      if (rows.length) {
+        const cols = Object.keys(rows[0]);
+        const batchSize = 500;
+        for (let i = 0; i < rows.length; i += batchSize) {
+          const batch = rows.slice(i, i + batchSize);
+          const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
+          const params = batch.flatMap(row => cols.map(c => row[c] ?? null));
+          await client.query(
+            `INSERT INTO data_${req.params.datasetId} (${cols.map(c => `"${c.replace(/"/g, '""')}"`).join(',')}) VALUES ${vals}`,
+            params
+          );
+        }
       }
+      await client.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, req.params.datasetId]);
+      await client.query(
+        'INSERT INTO recipe_applications (recipe_id, dataset_id, applied_by, result) VALUES ($1,$2,$3,$4)',
+        [req.params.id, req.params.datasetId, req.user.id, JSON.stringify({ before, after: rows.length, steps: steps.length })]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
-
-    await pool.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, req.params.datasetId]);
-    await pool.query('UPDATE recipes SET updated_at=NOW() WHERE id=$1', [req.params.id]).catch(() => null);
-    await pool.query('INSERT INTO recipe_applications (recipe_id, dataset_id, applied_by, result) VALUES ($1,$2,$3,$4)',
-      [req.params.id, req.params.datasetId, req.user.id, JSON.stringify({ before, after: rows.length, steps: steps.length })]);
 
     res.json({ message: 'Recipe applied', before, after: rows.length, stepsApplied: steps.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
