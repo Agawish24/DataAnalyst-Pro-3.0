@@ -97,7 +97,7 @@ const writeAudit = async (webhookId, action, userId, metadata) => {
 };
 
 // ── Evaluate a single rule against dataset aggregate ───────────────────────
-const evaluateRule = async (rule, datasetId) => {
+const evaluateRule = async (rule, datasetId, req) => {
   // Accept both naming conventions: internal rule objects use metric_col/operator,
   // DB row fields use threshold_column/threshold_operator
   const metric_col = rule.metric_col || rule.threshold_column;
@@ -110,10 +110,11 @@ const evaluateRule = async (rule, datasetId) => {
   const aggUpper = String(agg_fn).toUpperCase();
   if (!ALLOWED_AGG_FNS.includes(aggUpper)) return null;
 
-  // Validate metric_col against dataset schema to prevent SQL injection
+  // Validate metric_col against dataset schema to prevent SQL injection.
+  // Only the dataset owner (uploaded_by) or an admin may read its schema.
   const dsCheck = await pool.query(
-    `SELECT schema FROM datasets WHERE id=$1`,
-    [datasetId]
+    `SELECT schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+    [datasetId, req.user.id, req.user.role]
   );
   if (!dsCheck.rows.length) return null;
   const schema = dsCheck.rows[0].schema;
@@ -121,6 +122,9 @@ const evaluateRule = async (rule, datasetId) => {
     ? schema.map(c => c.name)
     : Object.keys(schema || {});
   if (!validCols.includes(metric_col)) return null;
+
+  // Reject non-positive-integer datasetId before interpolating into table name
+  if (!Number.isInteger(datasetId) || datasetId <= 0) return null;
 
   const col = `"${metric_col.replace(/"/g, '""')}"`;
   const query = `SELECT ${aggUpper}(${col}::numeric) as val FROM data_${datasetId}`;
@@ -135,7 +139,7 @@ const evaluateRule = async (rule, datasetId) => {
 };
 
 // ── Evaluate all rules with AND/OR logic ────────────────────────────────────
-const evaluateAllRules = async (wh) => {
+const evaluateAllRules = async (wh, req) => {
   const rules = wh.rules || [];
   // Backwards compat: synthesise from threshold_column/threshold_operator (actual DB columns)
   const tcol = wh.threshold_column;
@@ -145,7 +149,7 @@ const evaluateAllRules = async (wh) => {
   }
   if (!rules.length) return { conditionMet: true, ruleResults: [] };
 
-  const ruleResults = await Promise.all(rules.map(r => evaluateRule(r, wh.dataset_id)));
+  const ruleResults = await Promise.all(rules.map(r => evaluateRule(r, wh.dataset_id, req)));
   const validResults = ruleResults.filter(Boolean);
 
   const logic = wh.rule_logic || 'OR'; // 'AND' | 'OR'
@@ -304,7 +308,7 @@ router.post('/:id/trigger', authenticate, async (req, res) => {
     }
 
     // ── Evaluate all rules ───────────────────────────────────────────
-    const { conditionMet, ruleResults } = await evaluateAllRules(wh);
+    const { conditionMet, ruleResults } = await evaluateAllRules(wh, req);
     if (!conditionMet) {
       const summary = ruleResults.map(r => `${r.metric} = ${r.currentValue?.toFixed(2)} (threshold: ${r.operator} ${r.threshold_value})`).join('; ');
       return res.json({ triggered: false, reason: `Condition not met: ${summary}`, ruleResults });
@@ -393,7 +397,7 @@ router.post('/:id/evaluate', authenticate, async (req, res) => {
     const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
-    const { conditionMet, ruleResults } = await evaluateAllRules(wh);
+    const { conditionMet, ruleResults } = await evaluateAllRules(wh, req);
     const metaResult = await pool.query('SELECT name FROM datasets WHERE id=$1', [wh.dataset_id]).catch(() => ({ rows: [] }));
     const datasetName = metaResult.rows[0]?.name || 'unknown dataset';
 

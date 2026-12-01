@@ -317,6 +317,15 @@ router.post('/v1/query', apiKeyAuth, async (req, res) => {
       ? safeResult.sql.replace(/\bFROM\s+dataset\b/gi, `FROM data_${parseInt(dataset_id)}`)
       : safeResult.sql;
 
+    // Enforce dataset ownership — API key's user must own the dataset
+    if (dataset_id) {
+      const dsCheck = await pool.query(
+        `SELECT id FROM datasets WHERE id=$1 AND uploaded_by=$2`,
+        [dataset_id, req.apiKey.user_id]
+      );
+      if (!dsCheck.rows.length) return apiError(res, 404, 'DATASET_NOT_FOUND', `Dataset ${dataset_id} not found`, 'Check the dataset ID at GET /v1/datasets');
+    }
+
     const result = await pool.query(resolvedSql);
     const rows = result.rows;
 

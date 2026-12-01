@@ -10,13 +10,16 @@ export const DataProvider = ({ children }) => {
   const [loading, setLoading] = useState(false);
   const fetchingRef = useRef(false);
   const shownErrorRef = useRef(false);
+  const requestGenRef = useRef(0);
 
   const fetchDatasets = useCallback(async () => {
     if (fetchingRef.current) return;
+    const gen = requestGenRef.current;
     fetchingRef.current = true;
     try {
       setLoading(true);
       const res = await api.get('/datasets');
+      if (requestGenRef.current !== gen) return; // ignore responses from an earlier generation (e.g. after logout)
       setDatasets(res.data);
       shownErrorRef.current = false;
     } catch {
@@ -46,6 +49,7 @@ export const DataProvider = ({ children }) => {
   };
 
   const clearDatasets = useCallback(() => {
+    requestGenRef.current += 1;
     setDatasets([]);
     setActiveDataset(null);
   }, []);
@@ -53,12 +57,16 @@ export const DataProvider = ({ children }) => {
   const selectDataset = async (dataset) => {
     const id = typeof dataset === 'number' ? dataset : dataset?.id;
     if (!id) { setActiveDataset(null); return; }
+    const gen = requestGenRef.current;
     try {
       const res = await api.get(`/datasets/${id}`);
+      if (requestGenRef.current !== gen) return; // ignore responses from an earlier generation (e.g. after logout)
       setActiveDataset(res.data);
     } catch {
-      setActiveDataset(null);
-      toast.error('Unable to load the selected dataset');
+      if (requestGenRef.current === gen) {
+        setActiveDataset(null);
+        toast.error('Unable to load the selected dataset');
+      }
     }
   };
 

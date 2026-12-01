@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useData } from '../context/DataContext';
 import {
   LayoutDashboard, Upload, Wand2, BarChart3, Code2, Bot,
   FlaskConical, LogOut, Menu, X, ChevronDown, ChevronRight,
