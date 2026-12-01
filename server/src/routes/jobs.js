@@ -119,7 +119,7 @@ router.get('/:id/runs', authenticate, async (req, res) => {
 router.get('/alerts/list', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT a.*, d.name as dataset_name FROM alerts a LEFT JOIN datasets d ON a.dataset_id=d.id ORDER BY a.created_at DESC`
+      `SELECT a.*, a.last_triggered AS last_triggered_at, d.name as dataset_name FROM alerts a LEFT JOIN datasets d ON a.dataset_id=d.id WHERE a.created_by=$1 ORDER BY a.created_at DESC`, [req.user.id]
     );
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
