@@ -49,4 +49,5 @@ jobs:
       - name: Run ESLint
         run: npm run lint
       - name: Build client
+        if: always()
         run: npm run build
