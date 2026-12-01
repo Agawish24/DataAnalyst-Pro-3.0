@@ -168,7 +168,7 @@ app.post('/api/alerts', authenticate, async (req, res) => {
   try {
     const { name, dataset_id, condition_sql, threshold_value, comparison_operator = '>', notification_channel = 'email', notification_config = {} } = req.body;
     if (typeof name !== 'string' || !name.trim() || !dataset_id) return res.status(400).json({ error: 'name and dataset_id required' });
-    if (!/^[1-9]\\d*$/.test(String(dataset_id))) return res.status(400).json({ error: 'Invalid dataset ID' });
+    if (!/^[1-9]\d*$/.test(String(dataset_id))) return res.status(400).json({ error: 'Invalid dataset ID' });
     if (!parseSafeAlertQuery(condition_sql)) return res.status(400).json({ error: 'condition_sql must be a single supported aggregate over dataset' });
     const threshold = Number(threshold_value);
     if (!Number.isFinite(threshold) || !['>', '<', '>=', '<=', '='].includes(comparison_operator)) {
