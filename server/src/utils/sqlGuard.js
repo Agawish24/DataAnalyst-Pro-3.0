@@ -90,7 +90,7 @@ const validateReadOnlySql = (input) => {
     return input[position] === '.'; // disallow schema-qualified references
   });
   if (invalidTableReference ||
-      /\bFROM\s+dataset(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s*,/i.test(normalized)) {
+      /\b(?:FROM|JOIN)\s+dataset(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s*,/i.test(normalized)) {
     return { ok: false, error: 'Queries may only read the selected dataset using FROM dataset or JOIN dataset' };
   }
   if (/\bINTO\b/i.test(normalized)) return { ok: false, error: 'SELECT INTO is not allowed' };
