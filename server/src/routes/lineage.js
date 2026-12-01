@@ -57,7 +57,12 @@ const classifySensitivity = (colName, colType, maskType) => {
 // ── registerNode / registerEdge helpers ──────────────────────────────────────
 const registerNode = async (type, nodeId, name, metadata = {}, datasetId = null) => {
   const existing = await pool.query('SELECT id FROM lineage_nodes WHERE node_type=$1 AND node_id=$2', [type, nodeId]);
-  if (existing.rows.length) return existing.rows[0].id;
+  if (existing.rows.length) {
+    if (datasetId !== null) {
+      await pool.query('UPDATE lineage_nodes SET dataset_id=COALESCE(dataset_id,$1) WHERE id=$2', [datasetId, existing.rows[0].id]);
+    }
+    return existing.rows[0].id;
+  }
   const r = await pool.query('INSERT INTO lineage_nodes (node_type, node_id, label, metadata, dataset_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [type, nodeId, name, JSON.stringify(metadata), datasetId]);
   return r.rows[0].id;
 };
