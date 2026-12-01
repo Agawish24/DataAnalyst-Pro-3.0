@@ -28,17 +28,30 @@ const getTableRows = async (datasetId) => {
 
 const saveCleanedRows = async (datasetId, rows) => {
   const tableName = `data_${datasetId}`;
-  if (!rows.length) return;
-  const cols = Object.keys(rows[0]);
-  await pool.query(`TRUNCATE ${tableName}`);
-  const batchSize = 500;
-  for (let i = 0; i < rows.length; i += batchSize) {
-    const batch = rows.slice(i, i + batchSize);
-    const valStr = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-    const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-    await pool.query(`INSERT INTO ${tableName} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${valStr}`, params);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`TRUNCATE ${tableName}`);
+
+    if (rows.length) {
+      const cols = Object.keys(rows[0]);
+      const batchSize = 500;
+      for (let i = 0; i < rows.length; i += batchSize) {
+        const batch = rows.slice(i, i + batchSize);
+        const valStr = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
+        const params = batch.flatMap(row => cols.map(c => row[c] ?? null));
+        await client.query(`INSERT INTO ${tableName} (${cols.map(c => `"${c.replace(/"/g, '""')}"`).join(',')}) VALUES ${valStr}`, params);
+      }
+    }
+
+    await client.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, datasetId]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
-  await pool.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, datasetId]);
 };
 
 // List cleaning jobs for the current user
