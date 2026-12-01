@@ -12,6 +12,7 @@ api.interceptors.request.use(config => {
 });
 
 const clearSession = () => {
+  delete api.defaults.headers.common.Authorization;
   localStorage.removeItem('token');
   localStorage.removeItem('refreshToken');
   localStorage.removeItem('user');
