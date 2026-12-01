@@ -19,7 +19,7 @@ export const DataProvider = ({ children }) => {
       const res = await api.get('/datasets');
       setDatasets(res.data);
       shownErrorRef.current = false;
-    } catch (err) {
+    } catch {
       if (!shownErrorRef.current) {
         shownErrorRef.current = true;
         toast.error('Failed to load datasets');
@@ -34,7 +34,7 @@ export const DataProvider = ({ children }) => {
     const formData = new FormData();
     formData.append('file', file);
     if (name) formData.append('name', name);
-    const res = await api.post('/datasets/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+    const res = await api.post('/datasets/upload', formData);
     setDatasets(prev => [res.data, ...prev]);
     return res.data;
   };
@@ -42,7 +42,7 @@ export const DataProvider = ({ children }) => {
   const deleteDataset = async (id) => {
     await api.delete(`/datasets/${id}`);
     setDatasets(prev => prev.filter(d => d.id !== id));
-    if (activeDataset?.id === id) setActiveDataset(null);
+    if (String(activeDataset?.id) === String(id)) setActiveDataset(null);
   };
 
   const selectDataset = async (dataset) => {
@@ -52,7 +52,8 @@ export const DataProvider = ({ children }) => {
       const res = await api.get(`/datasets/${id}`);
       setActiveDataset(res.data);
     } catch {
-      setActiveDataset(typeof dataset === 'object' ? dataset : null);
+      setActiveDataset(null);
+      toast.error('Unable to load the selected dataset');
     }
   };
 
