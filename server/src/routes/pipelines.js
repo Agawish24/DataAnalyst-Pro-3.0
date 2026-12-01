@@ -68,6 +68,12 @@ router.post('/:id/run', authenticate, async (req, res) => {
       const src = p.source_config || {};
 
       if (src.dataset_id) {
+        if (!/^[1-9]\d*$/.test(String(src.dataset_id))) throw new Error('Invalid source dataset ID');
+        const sourceAccess = await pool.query('SELECT uploaded_by FROM datasets WHERE id=$1', [src.dataset_id]);
+        if (!sourceAccess.rows.length) throw new Error('Source dataset not found');
+        if (req.user.role !== 'admin' && String(sourceAccess.rows[0].uploaded_by) !== String(req.user.id)) {
+          throw new Error('Forbidden: no access to source dataset');
+        }
         const data = await pool.query(`SELECT * FROM data_${src.dataset_id} LIMIT 10000`);
         let rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
         snapshots[src.dataset_id] = rows; // save for rollback
@@ -83,8 +89,28 @@ router.post('/:id/run', authenticate, async (req, res) => {
         }
 
         const dst = p.destination_config || {};
-        if (dst.dataset_id && rows.length) {
-          const cols = Object.keys(rows[0]);
+        if (dst.dataset_id) {
+          if (!/^[1-9]\d*$/.test(String(dst.dataset_id))) throw new Error('Invalid destination dataset ID');
+          const destinationAccess = await pool.query('SELECT uploaded_by FROM datasets WHERE id=$1', [dst.dataset_id]);
+          if (!destinationAccess.rows.length) throw new Error('Destination dataset not found');
+          if (req.user.role !== 'admin' && String(destinationAccess.rows[0].uploaded_by) !== String(req.user.id)) {
+            throw new Error('Forbidden: no access to destination dataset');
+          }
+          const cols = Object.keys(rows[0] || {});
+          if (rows.length === 0) {
+            const txClient = await pool.connect();
+            try {
+              await txClient.query('BEGIN');
+              await txClient.query(`TRUNCATE data_${dst.dataset_id}`);
+              await txClient.query('UPDATE datasets SET row_count=0, updated_at=NOW() WHERE id=$1', [dst.dataset_id]);
+              await txClient.query('COMMIT');
+            } catch (txErr) {
+              await txClient.query('ROLLBACK');
+              throw txErr;
+            } finally {
+              txClient.release();
+            }
+          } else {
           // Wrap TRUNCATE + batch INSERT in a transaction so destination is never left half-written
           const txClient = await pool.connect();
           try {
@@ -104,6 +130,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
             throw txErr;
           } finally {
             txClient.release();
+          }
           }
         }
 
