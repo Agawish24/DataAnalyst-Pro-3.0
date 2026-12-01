@@ -55,10 +55,10 @@ const classifySensitivity = (colName, colType, maskType) => {
 };
 
 // ── registerNode / registerEdge helpers ──────────────────────────────────────
-const registerNode = async (type, nodeId, name, metadata = {}) => {
+const registerNode = async (type, nodeId, name, metadata = {}, datasetId = null) => {
   const existing = await pool.query('SELECT id FROM lineage_nodes WHERE node_type=$1 AND node_id=$2', [type, nodeId]);
   if (existing.rows.length) return existing.rows[0].id;
-  const r = await pool.query('INSERT INTO lineage_nodes (node_type, node_id, label, metadata) VALUES ($1,$2,$3,$4) RETURNING id', [type, nodeId, name, JSON.stringify(metadata)]);
+  const r = await pool.query('INSERT INTO lineage_nodes (node_type, node_id, label, metadata, dataset_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [type, nodeId, name, JSON.stringify(metadata), datasetId]);
   return r.rows[0].id;
 };
 const registerEdge = async (sourceId, targetId, edgeType, metadata = {}) => {
@@ -71,8 +71,8 @@ const registerEdge = async (sourceId, targetId, edgeType, metadata = {}) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/nodes', authenticate, async (req, res) => {
   try {
-    const nodes = await pool.query('SELECT * FROM lineage_nodes ORDER BY created_at');
-    const edges = await pool.query('SELECT * FROM lineage_edges');
+    const nodes = await pool.query(`SELECT ln.* FROM lineage_nodes ln LEFT JOIN datasets d ON d.id=ln.dataset_id WHERE $1='admin' OR d.uploaded_by=$2 ORDER BY ln.created_at`, [req.user.role, req.user.id]);
+    const edges = await pool.query(`SELECT le.* FROM lineage_edges le JOIN lineage_nodes sn ON sn.node_id=le.source_node JOIN lineage_nodes tn ON tn.node_id=le.target_node LEFT JOIN datasets ds ON ds.id=sn.dataset_id WHERE $1='admin' OR ds.uploaded_by=$2`, [req.user.role, req.user.id]);
     res.json({ nodes: nodes.rows, edges: edges.rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -86,9 +86,11 @@ router.get('/edges', authenticate, async (req, res) => {
       `SELECT le.*, sn.label AS source_name, sn.node_type AS source_type,
               tn.label AS target_name, tn.node_type AS target_type
        FROM lineage_edges le
-       LEFT JOIN lineage_nodes sn ON le.source_node = sn.node_id
-       LEFT JOIN lineage_nodes tn ON le.target_node = tn.node_id
-       ORDER BY le.id`
+       JOIN lineage_nodes sn ON le.source_node = sn.node_id
+       JOIN lineage_nodes tn ON le.target_node = tn.node_id
+       JOIN datasets d ON d.id=sn.dataset_id
+       WHERE $1='admin' OR d.uploaded_by=$2 ORDER BY le.id`,
+      [req.user.role, req.user.id]
     );
     res.json(edges.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -440,14 +442,16 @@ router.put('/annotations/:id', authenticate, async (req, res) => {
     if (content) { fields.push(`content=$${idx.length + 1}`); vals.push(content); idx.push(content); }
     if (status) { fields.push(`status=$${idx.length + 1}`); vals.push(status); idx.push(status); }
     fields.push('updated_at=NOW()');
-    await pool.query(`UPDATE lineage_annotations SET ${fields.join(',')} WHERE id=$1`, [req.params.id, ...vals]);
+    const updated = await pool.query(`UPDATE lineage_annotations la SET ${fields.join(',')} WHERE la.id=$1 AND EXISTS (SELECT 1 FROM datasets d WHERE d.id=la.dataset_id AND (${idx.length + 1}='admin' OR d.uploaded_by=${idx.length + 2})) RETURNING la.id`, [req.params.id, ...vals, req.user.role, req.user.id]);
+    if (!updated.rows.length) return res.status(404).json({ error: 'Annotation not found' });
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 router.delete('/annotations/:id', authenticate, async (req, res) => {
   try {
-    await pool.query('DELETE FROM lineage_annotations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    const deleted = await pool.query(`DELETE FROM lineage_annotations la WHERE la.id=$1 AND EXISTS (SELECT 1 FROM datasets d WHERE d.id=la.dataset_id AND ($2='admin' OR d.uploaded_by=$3)) RETURNING la.id`, [req.params.id, req.user.role, req.user.id]);
+    if (!deleted.rows.length) return res.status(404).json({ error: 'Annotation not found' });
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -457,9 +461,14 @@ router.delete('/annotations/:id', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.post('/track', authenticate, async (req, res) => {
   try {
-    const { sourceType, sourceId, sourceName, targetType, targetId, targetName, edgeType = 'derived_from', metadata = {} } = req.body;
-    const srcNodeId = await registerNode(sourceType, sourceId, sourceName, metadata);
-    const tgtNodeId = await registerNode(targetType, targetId, targetName, metadata);
+    const { datasetId, sourceType, sourceId, sourceName, targetType, targetId, targetName, edgeType = 'derived_from', metadata = {} } = req.body;
+    if (!/^[1-9]\\d*$/.test(String(datasetId || ''))) return res.status(400).json({ error: 'Valid datasetId is required' });
+    const access = await pool.query('SELECT uploaded_by FROM datasets WHERE id=$1', [datasetId]);
+    if (!access.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    if (req.user.role !== 'admin' && String(access.rows[0].uploaded_by) !== String(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
+    if (![sourceType, targetType].every(t => ['dataset','query','recipe','report','version'].includes(t)) || !sourceId || !targetId || !sourceName || !targetName) return res.status(400).json({ error: 'Invalid lineage node details' });
+    const srcNodeId = await registerNode(sourceType, sourceId, sourceName, metadata, datasetId);
+    const tgtNodeId = await registerNode(targetType, targetId, targetName, metadata, datasetId);
     await registerEdge(srcNodeId, tgtNodeId, edgeType, metadata);
     res.json({ message: 'Lineage edge recorded', sourceNodeId: srcNodeId, targetNodeId: tgtNodeId });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -470,8 +479,8 @@ router.post('/track', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/graph/all', authenticate, async (req, res) => {
   try {
-    const nodes = await pool.query('SELECT * FROM lineage_nodes ORDER BY created_at');
-    const edges = await pool.query('SELECT * FROM lineage_edges');
+    const nodes = await pool.query(`SELECT ln.* FROM lineage_nodes ln LEFT JOIN datasets d ON d.id=ln.dataset_id WHERE $1='admin' OR d.uploaded_by=$2 ORDER BY ln.created_at`, [req.user.role, req.user.id]);
+    const edges = await pool.query(`SELECT le.* FROM lineage_edges le JOIN lineage_nodes sn ON sn.node_id=le.source_node JOIN lineage_nodes tn ON tn.node_id=le.target_node JOIN datasets d ON d.id=sn.dataset_id WHERE $1='admin' OR d.uploaded_by=$2`, [req.user.role, req.user.id]);
     res.json({ nodes: nodes.rows, edges: edges.rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -481,7 +490,7 @@ router.get('/graph/all', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/', authenticate, async (req, res) => {
   try {
-    const datasets = await pool.query('SELECT id, name, row_count, created_at FROM datasets ORDER BY name');
+    const datasets = await pool.query(`SELECT id, name, row_count, created_at FROM datasets WHERE $1='admin' OR uploaded_by=$2 ORDER BY name`, [req.user.role, req.user.id]);
     res.json(datasets.rows.map(d => ({ ...d, lineageEdges: 0, hasLineage: false })));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
