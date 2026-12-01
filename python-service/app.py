@@ -10,7 +10,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_squared_error, r2_score, accuracy_score, classification_report
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 from statsmodels.tsa.arima.model import ARIMA
-import warnings, time, logging, os as _os
+import warnings, time, logging, os as _os, hmac
 warnings.filterwarnings('ignore')
 
 logging.basicConfig(
@@ -21,9 +21,15 @@ logging.basicConfig(
 logger = logging.getLogger('python-analytics')
 
 app = Flask(__name__)
-CORS(app)
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024
+_allowed_origins = [origin.strip() for origin in _os.environ.get('PYTHON_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
+if _os.environ.get('FLASK_ENV') == 'production' and not _allowed_origins:
+    raise RuntimeError('PYTHON_ALLOWED_ORIGINS must be configured in production')
+CORS(app, origins=_allowed_origins or ['http://localhost:5173', 'http://localhost:3000'])
 
 _PYTHON_API_KEY = _os.environ.get('PYTHON_SERVICE_API_KEY')
+if _os.environ.get('FLASK_ENV') == 'production' and not _PYTHON_API_KEY:
+    raise RuntimeError('PYTHON_SERVICE_API_KEY must be configured in production')
 
 @app.before_request
 def start_timer():
@@ -43,8 +49,14 @@ def verify_internal_key():
         return None
     if _PYTHON_API_KEY:
         incoming = request.headers.get('X-API-Key', '')
-        if incoming != _PYTHON_API_KEY:
-            return jsonify({'error': 'Unauthorized — missing or invalid X-API-Key'}), 401
+        if not hmac.compare_digest(incoming, _PYTHON_API_KEY):
+            return jsonify({'error': 'Unauthorized'}), 401
+    if request.method == 'POST':
+        if not request.is_json:
+            return jsonify({'error': 'Content-Type must be application/json'}), 415
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
     return None
 
 def validate_df(df, min_rows=2, required_numeric=0, context='endpoint'):
@@ -94,7 +106,19 @@ def regression():
         if not features:
             features = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
 
-        df_clean = df[features + [target]].dropna()
+        if not isinstance(features, list) or not features or any(not isinstance(c, str) for c in features):
+            return jsonify({'error': 'features must be a non-empty list of column names'}), 400
+        if target in features or len(set(features)) != len(features):
+            return jsonify({'error': 'features must be unique and must not include the target column'}), 400
+        missing = [c for c in features if c not in df.columns]
+        if missing:
+            return jsonify({'error': f'Feature columns not found: {missing}'}), 400
+        non_numeric = [c for c in features + [target] if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric:
+            return jsonify({'error': f'Regression requires numeric target and features: {non_numeric}'}), 400
+        df_clean = df[features + [target]].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 5:
+            return jsonify({'error': 'At least 5 complete rows are required after removing missing values'}), 400
         X = df_clean[features]
         y = df_clean[target]
 
@@ -151,7 +175,21 @@ def clustering():
         if not features:
             features = list(df.select_dtypes(include=[np.number]).columns)
 
-        df_clean = df[features].dropna()
+        if not isinstance(features, list) or not features or any(not isinstance(c, str) for c in features):
+            return jsonify({'error': 'features must be a non-empty list of column names'}), 400
+        missing = [c for c in features if c not in df.columns]
+        if missing:
+            return jsonify({'error': f'Feature columns not found: {missing}'}), 400
+        non_numeric = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric:
+            return jsonify({'error': f'Clustering requires numeric features: {non_numeric}'}), 400
+        if algorithm not in ('kmeans', 'dbscan'):
+            return jsonify({'error': 'algorithm must be kmeans or dbscan'}), 400
+        if algorithm == 'kmeans' and not 2 <= n_clusters <= 50:
+            return jsonify({'error': 'n_clusters must be between 2 and 50'}), 400
+        df_clean = df[features].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 2 or (algorithm == 'kmeans' and n_clusters > len(df_clean)):
+            return jsonify({'error': 'Insufficient complete rows for the requested clustering configuration'}), 400
         scaler = StandardScaler()
         X = scaler.fit_transform(df_clean)
 
@@ -193,8 +231,19 @@ def classification():
 
         if not features:
             features = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
-
-        df_clean = df[features + [target]].dropna()
+        if not isinstance(features, list) or not features or any(not isinstance(c, str) for c in features):
+            return jsonify({'error': 'features must be a non-empty list of column names'}), 400
+        if target in features or len(set(features)) != len(features):
+            return jsonify({'error': 'features must be unique and must not include the target column'}), 400
+        missing = [c for c in features if c not in df.columns]
+        if missing:
+            return jsonify({'error': f'Feature columns not found: {missing}'}), 400
+        non_numeric = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric:
+            return jsonify({'error': f'Classification currently requires numeric features: {non_numeric}'}), 400
+        df_clean = df[features + [target]].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 10 or df_clean[target].nunique() < 2:
+            return jsonify({'error': 'Classification requires at least 10 complete rows and 2 target classes'}), 400
         le = LabelEncoder()
         y = le.fit_transform(df_clean[target].astype(str))
         X = df_clean[features]
@@ -237,13 +286,20 @@ def forecast():
             return jsonify({'error': err}), 400
         value_col = body.get('value_column')
         date_col = body.get('date_column')
-        periods = int(body.get('periods', 10))
+        try:
+            periods = int(body.get('periods', 10))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'periods must be an integer'}), 400
+        if not 1 <= periods <= 365:
+            return jsonify({'error': 'periods must be between 1 and 365'}), 400
         method = body.get('method', 'exponential')
+        if method not in ('exponential', 'arima'):
+            return jsonify({'error': 'method must be exponential or arima'}), 400
 
         if not value_col or value_col not in df.columns:
             return jsonify({'error': f'Value column "{value_col}" not found'}), 400
 
-        series = pd.to_numeric(df[value_col], errors='coerce').dropna()
+        series = pd.to_numeric(df[value_col], errors='coerce').replace([np.inf, -np.inf], np.nan).dropna()
         if len(series) < 4:
             return jsonify({'error': 'Need at least 4 data points for forecasting'}), 400
 
