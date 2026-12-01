@@ -43,6 +43,7 @@ test('restricts FROM and JOIN targets to the selected dataset alias', () => {
     'SELECT * FROM "dataset"',
     'SELECT * FROM dataset d, users u',
     'SELECT * FROM dataset, api_keys',
+    'SELECT * FROM dataset JOIN dataset d ON true, users u',
   ]) assert.equal(validateReadOnlySql(sql).ok, false, sql);
 });
 
