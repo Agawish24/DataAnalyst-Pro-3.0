@@ -116,9 +116,9 @@ const evaluateAllRules = async (wh) => {
   const validResults = ruleResults.filter(Boolean);
 
   const logic = ['AND', 'OR'].includes(String(wh.rule_logic || 'OR').toUpperCase()) ? String(wh.rule_logic || 'OR').toUpperCase() : 'OR';
-  const conditionMet = logic === 'AND'
+  const conditionMet = validResults.length === rules.length && (logic === 'AND'
     ? validResults.every(r => r.conditionMet)
-    : validResults.some(r => r.conditionMet);
+    : validResults.some(r => r.conditionMet));
 
   return { conditionMet, ruleResults: validResults };
 };
@@ -309,7 +309,7 @@ router.get('/:id/history', authenticate, async (req, res) => {
     let r;
     try {
       r = await pool.query(
-        `SELECT id, triggered_value, status, response_code, narrative, metadata, triggered_at
+        `SELECT ah.id, ah.triggered_value, ah.status, ah.response_code, ah.narrative, ah.metadata, ah.triggered_at
          FROM alert_history ah JOIN webhooks w ON w.id=ah.webhook_id WHERE ah.webhook_id=$1 AND w.created_by=$2 ORDER BY ah.triggered_at DESC LIMIT 50`,
         [req.params.id, req.user.id]
       );
