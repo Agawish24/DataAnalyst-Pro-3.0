@@ -4,6 +4,7 @@ import api from '../api/client';
 const AuthContext = createContext(null);
 
 const clearStoredSession = () => {
+  delete api.defaults.headers.common.Authorization;
   localStorage.removeItem('token');
   localStorage.removeItem('refreshToken');
   localStorage.removeItem('user');
