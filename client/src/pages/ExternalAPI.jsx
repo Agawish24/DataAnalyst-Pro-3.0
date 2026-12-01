@@ -22,7 +22,7 @@ const ROLES = {
 
 // ── Error codes reference ─────────────────────────────────────────────────────
 const ERROR_CODES = [
-  { code: '401 MISSING_API_KEY',       color: '#ef4444', desc: 'No X-Api-Key header or ?api_key= param provided' },
+  { code: '401 MISSING_API_KEY',       color: '#ef4444', desc: 'Missing X-Api-Key header' },
   { code: '401 INVALID_OR_EXPIRED_KEY',color: '#ef4444', desc: 'Key hash not found or past its expiry date' },
   { code: '403 PERMISSION_DENIED',     color: '#f97316', desc: 'Key role lacks the required permission for this operation' },
   { code: '403 READ_ONLY_VIOLATION',   color: '#f97316', desc: 'Non-SELECT statement blocked — API is read-only' },
