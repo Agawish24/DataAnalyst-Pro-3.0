@@ -64,4 +64,6 @@ export const DataProvider = ({ children }) => {
   );
 };
 
+// The context hook is intentionally colocated with its provider.
+// eslint-disable-next-line react-refresh/only-export-components
 export const useData = () => useContext(DataContext);
