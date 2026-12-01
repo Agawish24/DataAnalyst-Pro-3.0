@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { requireDatasetOwner } = require('../middleware/datasetAccess');
 const { removeDuplicates, fillMissingValues, dropMissingRows, normalizeColumn, trimStrings } = require('../helpers/dataClean');
 
 const router = express.Router();
@@ -67,10 +68,13 @@ router.delete('/:id', authenticate, async (req, res) => {
 });
 
 // Apply recipe to a dataset
-router.post('/:id/apply/:datasetId', authenticate, async (req, res) => {
+router.post('/:id/apply/:datasetId', authenticate, requireDatasetOwner('datasetId'), async (req, res) => {
   try {
     const recipe = await pool.query('SELECT * FROM recipes WHERE id=$1', [req.params.id]);
     if (!recipe.rows.length) return res.status(404).json({ error: 'Recipe not found' });
+    if (!recipe.rows[0].is_public && String(recipe.rows[0].created_by) !== String(req.user.id)) {
+      return res.status(403).json({ error: 'You cannot apply this private recipe' });
+    }
     const steps = recipe.rows[0].steps || [];
 
     const data = await pool.query(`SELECT * FROM data_${req.params.datasetId} LIMIT 10000`);
