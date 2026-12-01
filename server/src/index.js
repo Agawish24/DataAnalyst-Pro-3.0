@@ -292,10 +292,9 @@ app.get('/api/ready', async (req, res) => {
   res.status(allOk ? 200 : 503).json({ ready: allOk, checks });
 });
 
-if (process.env.NODE_ENV === 'production') {
-  app.use(express.static(path.join(__dirname, '../../client/dist')));
-  app.get('*', (req, res) => res.sendFile(path.join(__dirname, '../../client/dist/index.html')));
-}
+// Serve the built frontend in all environments
+app.use(express.static(path.join(__dirname, '../../client/dist')));
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, '../../client/dist/index.html')));
 
 // Client-side error forwarding endpoint — must be BEFORE notFound middleware
 app.post('/api/client-errors', express.json({ limit: '50kb' }), (req, res) => {
