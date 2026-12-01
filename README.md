@@ -721,6 +721,23 @@ You do **NOT** need separate databases. One Railway PostgreSQL service is enough
 - Full audit log of all user actions including IP address
 - Anomaly detection actively monitors for credential stuffing, data exfiltration, and unauthorized access patterns
 
+## Running the tests
+
+From the main repository root:
+
+```bash
+npm ci --prefix client
+npm test
+```
+
+The root test command runs the Node.js backend regression tests and the frontend production build.
+
+The Python analytics service is maintained separately in [Agawish24/Python](https://github.com/Agawish24/Python). From that repository, run:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
 ---
 
 <div align="center">
