@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeColumnNames, quoteIdentifier } = require('../src/utils/sqlIdentifiers');
+const { normalizeColumnNames, quoteIdentifier, quotePgIdentifier } = require('../src/utils/sqlIdentifiers');
 
 test('normalizes unsafe column labels into valid SQL identifiers', () => {
   assert.deepEqual(
@@ -24,4 +24,12 @@ test('quotes only already-normalized identifiers', () => {
 test('rejects invalid normalization options', () => {
   assert.throws(() => normalizeColumnNames([]), /non-empty array/);
   assert.throws(() => normalizeColumnNames(['x'], 4), /between 12 and 120/);
+});
+
+test('quotes legacy PostgreSQL identifiers without allowing identifier breakout', () => {
+  assert.equal(quotePgIdentifier('legacy name'), '"legacy name"');
+  assert.equal(quotePgIdentifier('column"name'), '"column""name"');
+  assert.throws(() => quotePgIdentifier(''), /Invalid PostgreSQL identifier/);
+  assert.throws(() => quotePgIdentifier('x'.repeat(64)), /Invalid PostgreSQL identifier/);
+  assert.throws(() => quotePgIdentifier('bad' + String.fromCharCode(0)), /Invalid PostgreSQL identifier/);
 });
