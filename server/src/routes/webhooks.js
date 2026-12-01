@@ -83,13 +83,18 @@ const evaluateRule = async (rule, datasetId) => {
   const operator   = rule.operator   || rule.threshold_operator;
   const { threshold_value, agg_fn = 'AVG' } = rule;
   if (!metric_col || !operator || threshold_value === undefined || threshold_value === null) return null;
+  const safeDatasetId = String(datasetId || '');
+  if (!/^[1-9]\d*$/.test(safeDatasetId)) return null;
+  if (typeof metric_col !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(metric_col)) return null;
+  const safeAgg = String(agg_fn || 'AVG').toUpperCase();
+  if (!['AVG', 'SUM', 'MIN', 'MAX', 'COUNT'].includes(safeAgg)) return null;
+  const thresh = Number(threshold_value);
+  if (!Number.isFinite(thresh)) return null;
 
-  const col = `"${metric_col}"`;
-  const query = `SELECT ${agg_fn}(${col}::numeric) as val FROM data_${datasetId}`;
-
+  const query = `SELECT ${safeAgg}("${metric_col}"::numeric) as val FROM "data_${safeDatasetId}"`;
   const agg = await pool.query(query).catch(() => null);
-  const currentValue = parseFloat(agg?.rows[0]?.val ?? 0);
-  const thresh = parseFloat(threshold_value);
+  const currentValue = Number(agg?.rows[0]?.val);
+  if (!Number.isFinite(currentValue)) return null;
   const ops = { '>': (a,b) => a>b, '<': (a,b) => a<b, '>=': (a,b) => a>=b, '<=': (a,b) => a<=b, '=': (a,b) => Math.abs(a-b)<0.0001, '!=': (a,b) => Math.abs(a-b)>=0.0001 };
   const conditionMet = ops[operator]?.(currentValue, thresh) ?? false;
 
@@ -98,7 +103,7 @@ const evaluateRule = async (rule, datasetId) => {
 
 // ── Evaluate all rules with AND/OR logic ────────────────────────────────────
 const evaluateAllRules = async (wh) => {
-  const rules = wh.rules || [];
+  const rules = Array.isArray(wh.rules) ? [...wh.rules] : [];
   // Backwards compat: synthesise from threshold_column/threshold_operator (actual DB columns)
   const tcol = wh.threshold_column;
   const top  = wh.threshold_operator;
@@ -110,7 +115,7 @@ const evaluateAllRules = async (wh) => {
   const ruleResults = await Promise.all(rules.map(r => evaluateRule(r, wh.dataset_id)));
   const validResults = ruleResults.filter(Boolean);
 
-  const logic = wh.rule_logic || 'OR'; // 'AND' | 'OR'
+  const logic = ['AND', 'OR'].includes(String(wh.rule_logic || 'OR').toUpperCase()) ? String(wh.rule_logic || 'OR').toUpperCase() : 'OR';
   const conditionMet = logic === 'AND'
     ? validResults.every(r => r.conditionMet)
     : validResults.some(r => r.conditionMet);
@@ -229,7 +234,7 @@ router.post('/:id/test', authenticate, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/trigger', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM webhooks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const wh = r.rows[0];
     if (!wh.is_active) return res.status(400).json({ error: 'Webhook is disabled' });
@@ -305,13 +310,13 @@ router.get('/:id/history', authenticate, async (req, res) => {
     try {
       r = await pool.query(
         `SELECT id, triggered_value, status, response_code, narrative, metadata, triggered_at
-         FROM alert_history WHERE webhook_id=$1 ORDER BY triggered_at DESC LIMIT 50`,
-        [req.params.id]
+         FROM alert_history ah JOIN webhooks w ON w.id=ah.webhook_id WHERE ah.webhook_id=$1 AND w.created_by=$2 ORDER BY ah.triggered_at DESC LIMIT 50`,
+        [req.params.id, req.user.id]
       );
     } catch {
       r = await pool.query(
-        `SELECT * FROM alert_history WHERE webhook_id=$1 ORDER BY triggered_at DESC LIMIT 50`,
-        [req.params.id]
+        `SELECT ah.* FROM alert_history ah JOIN webhooks w ON w.id=ah.webhook_id WHERE ah.webhook_id=$1 AND w.created_by=$2 ORDER BY ah.triggered_at DESC LIMIT 50`,
+        [req.params.id, req.user.id]
       );
     }
     res.json(r.rows);
