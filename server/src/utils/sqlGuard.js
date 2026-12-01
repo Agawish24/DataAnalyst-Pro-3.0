@@ -59,6 +59,25 @@ const maskSqlLiterals = (sql) => {
   return { ok: true, masked };
 };
 
+const hasTopLevelFromComma = (maskedSql) => {
+  const fromMatch = /\bFROM\b/i.exec(maskedSql);
+  if (!fromMatch) return false;
+  const fromBody = maskedSql.slice(fromMatch.index + fromMatch[0].length);
+  let depth = 0;
+  for (let i = 0; i < fromBody.length; i++) {
+    const ch = fromBody[i];
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth !== 0) continue;
+    if (ch === ',') return true;
+    const tail = fromBody.slice(i);
+    if (/^(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|FETCH|UNION|INTERSECT|EXCEPT)\b/i.test(tail)) {
+      return false;
+    }
+  }
+  return false;
+};
+
 const validateReadOnlySql = (input) => {
   if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'SQL is required' };
   if (input.length > 10000) return { ok: false, error: 'SQL exceeds the 10000 character limit' };
@@ -90,7 +109,7 @@ const validateReadOnlySql = (input) => {
     return input[position] === '.'; // disallow schema-qualified references
   });
   if (invalidTableReference ||
-      /\b(?:FROM|JOIN)\s+dataset(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s*,/i.test(normalized)) {
+      hasTopLevelFromComma(masked)) {
     return { ok: false, error: 'Queries may only read the selected dataset using FROM dataset or JOIN dataset' };
   }
   if (/\bINTO\b/i.test(normalized)) return { ok: false, error: 'SELECT INTO is not allowed' };
