@@ -1,0 +1,43 @@
+import unittest
+
+import app as service
+
+
+class AnalyticsApiValidationTests(unittest.TestCase):
+    def setUp(self):
+        service._PYTHON_API_KEY = None
+        self.client = service.app.test_client()
+
+    def test_post_requires_json_content_type(self):
+        response = self.client.post('/analytics/regression', data='{}', content_type='text/plain')
+        self.assertEqual(response.status_code, 415)
+
+    def test_post_rejects_non_object_json(self):
+        response = self.client.post('/analytics/regression', json=[])
+        self.assertEqual(response.status_code, 400)
+
+    def test_regression_rejects_unknown_feature(self):
+        rows = [{'x': i, 'y': i * 2} for i in range(20)]
+        response = self.client.post('/analytics/regression', json={
+            'data': rows, 'target': 'y', 'features': ['missing_column']
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Feature columns not found', response.get_json()['error'])
+
+    def test_clustering_rejects_invalid_cluster_count(self):
+        rows = [{'x': i, 'y': i * 2} for i in range(20)]
+        response = self.client.post('/analytics/clustering', json={
+            'data': rows, 'features': ['x', 'y'], 'n_clusters': 100
+        })
+        self.assertEqual(response.status_code, 400)
+
+    def test_forecast_rejects_unbounded_periods(self):
+        rows = [{'value': i} for i in range(10)]
+        response = self.client.post('/analytics/forecast', json={
+            'data': rows, 'value_column': 'value', 'periods': 100000
+        })
+        self.assertEqual(response.status_code, 400)
+
+
+if __name__ == '__main__':
+    unittest.main()
