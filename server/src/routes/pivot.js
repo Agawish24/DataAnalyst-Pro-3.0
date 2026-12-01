@@ -117,6 +117,13 @@ const runCompute = async (datasetId, body, res, userId, userRole) => {
 
     // ── Build WHERE clause from filters ────────────────────────────────
     const filterEntries = Object.entries(filters).filter(([, v]) => v !== '' && v !== null);
+    // Validate filter column names against schema to prevent SQL injection
+    const schemaColNames = Array.isArray(schema) ? schema.map(s => s.name) : Object.keys(schema || {});
+    const filterCols = filterEntries.map(([col]) => col);
+    const invalidFilterCols = filterCols.filter(c => !schemaColNames.includes(c));
+    if (invalidFilterCols.length > 0) {
+      return res.status(400).json({ error: `Invalid filter columns: ${invalidFilterCols.join(', ')}` });
+    }
     const whereParts = filterEntries.map(([col], i) => `"${col}"::text = $${i + 1}`);
     const filterParams = filterEntries.map(([, v]) => v);
     const whereClause = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
@@ -147,8 +154,11 @@ const runCompute = async (datasetId, body, res, userId, userRole) => {
         const rk = row.row_key;
         const v  = row.val !== null ? parseFloat(parseFloat(row.val).toFixed(4)) : null;
         matrix[rk] = { Total: v };
-        rowTotals[rk] = v || 0;
-        colTotals['Total'] = (colTotals['Total'] || 0) + (v || 0);
+        const canSumTotals = ['sum', 'count', 'min', 'max'].includes(aggregator);
+        if (canSumTotals) {
+          rowTotals[rk] = v || 0;
+          colTotals['Total'] = (colTotals['Total'] || 0) + (v || 0);
+        }
       }
     } else {
       // Two-dimensional: fetch all (rowKey, colKey, value) triples
@@ -179,15 +189,20 @@ const runCompute = async (datasetId, body, res, userId, userRole) => {
         const ck = row.col_key;
         const v  = row.val !== null ? parseFloat(parseFloat(row.val).toFixed(4)) : null;
         matrix[rk][ck] = v;
-        rowTotals[rk]  = (rowTotals[rk] || 0) + (v || 0);
-        colTotals[ck]  = (colTotals[ck] || 0) + (v || 0);
+        // Only sum totals for aggregators where summing is valid (sum, count, min, max)
+        // For avg/median/stddev, summing pre-aggregated values is mathematically incorrect
+        const canSumTotals = ['sum', 'count', 'min', 'max'].includes(aggregator);
+        if (canSumTotals) {
+          rowTotals[rk]  = (rowTotals[rk] || 0) + (v || 0);
+          colTotals[ck]  = (colTotals[ck] || 0) + (v || 0);
+        }
       }
     }
 
-    // Round totals
+    // Round totals (null for aggregators where summing is invalid)
     for (const k of Object.keys(rowTotals)) rowTotals[k] = parseFloat(rowTotals[k].toFixed(4));
     for (const k of Object.keys(colTotals)) colTotals[k] = parseFloat(colTotals[k].toFixed(4));
-    const grandTotal = parseFloat(Object.values(rowTotals).reduce((a, b) => a + b, 0).toFixed(4));
+    const grandTotal = canSumTotals ? parseFloat(Object.values(rowTotals).reduce((a, b) => a + b, 0).toFixed(4)) : null;
 
     res.json({
       rowKeys, colKeys, matrix, rowTotals, colTotals, grandTotal,

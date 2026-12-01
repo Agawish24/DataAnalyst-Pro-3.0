@@ -379,9 +379,11 @@ const handleAnalyze = async (req, res) => {
     const analysis = await analyzeRootCause(question, dsId, req.user.id, req.user.role);
     if (analysis.error) return res.status(404).json({ error: analysis.error });
     await pool.query(
-      'INSERT INTO business_questions (user_id, dataset_id, question, result) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+      'INSERT INTO business_questions (user_id, dataset_id, question, answer) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
       [req.user.id, dsId, question, JSON.stringify(analysis)]
-    ).catch(() => {});
+    ).catch((err) => {
+      console.error('business_questions insert failed:', err.message);
+    });
     res.json(analysis);
   } catch (err) { res.status(500).json({ error: err.message }); }
 };

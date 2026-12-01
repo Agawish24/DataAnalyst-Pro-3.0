@@ -61,7 +61,7 @@ router.post('/aggregate', authenticate, async (req, res) => {
     if (!datasetId || !xKey) return res.status(400).json({ error: 'datasetId and xKey required' });
 
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -101,7 +101,7 @@ router.post('/drilldown', authenticate, async (req, res) => {
     if (!datasetId || !drillKey) return res.status(400).json({ error: 'datasetId and drillKey required' });
 
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -127,7 +127,7 @@ router.post('/scatter', authenticate, async (req, res) => {
     if (!datasetId || !xKey || !yKey) return res.status(400).json({ error: 'datasetId, xKey, yKey required' });
 
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -153,7 +153,7 @@ router.get('/distinct/:datasetId/:col', authenticate, async (req, res) => {
   try {
     const { datasetId, col } = req.params;
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });

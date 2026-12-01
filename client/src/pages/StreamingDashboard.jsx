@@ -40,7 +40,9 @@ export default function StreamingDashboard() {
   const connect = useCallback(() => {
     disconnect();
     const token = localStorage.getItem('token');
-    const url = `/api/streaming/feed?type=${feedType}&interval=${interval}`;
+    // EventSource cannot attach custom headers, so pass the token as a query parameter.
+    // The server validates it against the session/auth store.
+    const url = `/api/streaming/feed?type=${feedType}&interval=${interval}&token=${encodeURIComponent(token || '')}`;
     const es = new EventSource(url);
     esRef.current = es;
 

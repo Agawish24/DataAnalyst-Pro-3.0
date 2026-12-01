@@ -33,6 +33,11 @@ router.get('/:id', authenticate, async (req, res) => {
   try {
     const r = await pool.query('SELECT w.*, u.name as owner_name FROM workspaces w LEFT JOIN users u ON w.owner_id=u.id WHERE w.id=$1', [req.params.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
+    const membership = await pool.query(
+      'SELECT 1 FROM workspaces w LEFT JOIN workspace_members wm ON w.id=wm.workspace_id WHERE w.id=$1 AND (w.owner_id=$2 OR wm.user_id=$2)',
+      [req.params.id, req.user.id]
+    );
+    if (!membership.rows.length) return res.status(403).json({ error: 'Not a member of this workspace' });
     const members = await pool.query('SELECT wm.*, u.name, u.email, u.role as user_role FROM workspace_members wm JOIN users u ON wm.user_id=u.id WHERE wm.workspace_id=$1', [req.params.id]);
     res.json({ ...r.rows[0], members: members.rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -52,6 +57,9 @@ router.post('/:id/members', authenticate, async (req, res) => {
 
 router.delete('/:id/members/:userId', authenticate, async (req, res) => {
   try {
+    // Verify the caller is the workspace owner
+    const ws = await pool.query('SELECT * FROM workspaces WHERE id=$1 AND owner_id=$2', [req.params.id, req.user.id]);
+    if (!ws.rows.length) return res.status(403).json({ error: 'Only workspace owner can remove members' });
     await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [req.params.id, req.params.userId]);
     res.json({ message: 'Member removed' });
   } catch (err) { res.status(500).json({ error: err.message }); }

@@ -223,8 +223,8 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
         variables: (variables || []).length,
       }),
       scenario_id ? pool.query(
-        'UPDATE scenarios SET results=$1 WHERE id=$2',
-        [JSON.stringify({ ...mcResult, narrative, governance }), scenario_id]
+        'UPDATE scenarios SET results=$1 WHERE id=$2 AND created_by=$3',
+        [JSON.stringify({ ...mcResult, narrative, governance }), scenario_id, req.user.id]
       ).catch(() => {}) : Promise.resolve(),
     ]);
 
@@ -263,6 +263,9 @@ router.post('/:id/submit-approval', authenticate, async (req, res) => {
 
 router.post('/:id/approve', authenticate, async (req, res) => {
   try {
+    // Verify ownership or admin role
+    const ws = await pool.query('SELECT * FROM scenarios WHERE id=$1 AND (created_by=$2 OR $3=\'admin\')', [req.params.id, req.user.id, req.user.role]);
+    if (!ws.rows.length) return res.status(403).json({ error: 'Not authorized to approve this scenario' });
     await pool.query(
       `UPDATE scenarios SET status='approved', updated_at=NOW() WHERE id=$1`,
       [req.params.id]
