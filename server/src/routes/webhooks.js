@@ -1,6 +1,6 @@
 const express = require('express');
 const https = require('https');
-const { resolvePublicWebhookTarget } = require('../utils/webhookSecurity');
+const { resolvePublicWebhookTarget, createPinnedHttpsAgent } = require('../utils/webhookSecurity');
 const crypto = require('crypto');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
@@ -20,9 +20,7 @@ const dispatchWebhook = async (webhook, payload, timeout) => {
   const method = String(webhook.method || 'POST').toUpperCase();
   if (!['POST', 'PUT', 'PATCH'].includes(method)) throw new Error('Unsupported webhook method');
   const { target, address } = await resolvePublicWebhookTarget(webhook.url);
-  const pinnedAgent = new https.Agent({
-    lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
-  });
+  const pinnedAgent = createPinnedHttpsAgent(address);
   const headers = webhook.headers && typeof webhook.headers === 'object' && !Array.isArray(webhook.headers)
     ? { ...webhook.headers } : {};
   for (const key of Object.keys(headers)) {
