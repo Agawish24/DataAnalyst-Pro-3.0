@@ -6,7 +6,7 @@ on:
       - chore/cleanup-and-remaining-p1
   pull_request:
     branches:
-      - chore/cleanup-and-remaining-p1
+      - main
 
 jobs:
   server-tests:
