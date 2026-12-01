@@ -251,9 +251,14 @@ async function createSchema() {
     id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL, key_hash TEXT NOT NULL, key_prefix TEXT NOT NULL,
     scopes TEXT[] DEFAULT '{}', last_used TIMESTAMP,
-    request_count INTEGER DEFAULT 0, is_active BOOLEAN DEFAULT true,
-    created_at TIMESTAMP DEFAULT NOW()
+    request_count INTEGER DEFAULT 0, rows_returned BIGINT DEFAULT 0,
+    rate_limit_per_hour INTEGER DEFAULT 1000, expires_at TIMESTAMP,
+    is_active BOOLEAN DEFAULT true, created_at TIMESTAMP DEFAULT NOW()
   )`);
+  await q(`ALTER TABLE api_keys
+    ADD COLUMN IF NOT EXISTS rows_returned BIGINT DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER DEFAULT 1000,
+    ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP`);
 
   await q(`CREATE TABLE IF NOT EXISTS integration_credentials (
     id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
