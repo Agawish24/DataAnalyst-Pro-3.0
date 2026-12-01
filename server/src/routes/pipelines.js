@@ -145,55 +145,25 @@ router.post('/:id/run', authenticate, async (req, res) => {
       'UPDATE pipeline_runs SET status=$1, finished_at=NOW(), rows_processed=$2, error_message=$3 WHERE id=$4',
       [error ? 'failed' : 'success', rowsProcessed, error, runId]
     );
-    res.json({ run_id: runId, status: error ? 'failed' : 'success', rowsProcessed, result, error, can_rollback: Object.keys(snapshots).length > 0 });
+    res.json({ run_id: runId, status: error ? 'failed' : 'success', rowsProcessed, result, error, can_rollback: false });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// Rollback pipeline run — restores source dataset to pre-run state using the last run's snapshot
+// Rollback is intentionally disabled until per-run destination snapshots are persisted.
+// The former implementation restored an unrelated latest dataset version and could corrupt data.
 router.post('/:id/rollback', authenticate, async (req, res) => {
   try {
-    const pipeline = await pool.query('SELECT * FROM pipelines WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
-    if (!pipeline.rows.length) return res.status(404).json({ error: 'Pipeline not found' });
-    const p = pipeline.rows[0];
-    const src = p.source_config || {};
-    const dst = p.destination_config || {};
-
-    if (!dst.dataset_id) return res.json({ message: 'Pipeline has no destination dataset — nothing to roll back', skipped: true });
-
-    // Get last successful run to confirm something ran
-    const lastRun = await pool.query(
-      `SELECT * FROM pipeline_runs WHERE pipeline_id=$1 AND status='success' ORDER BY finished_at DESC LIMIT 1`,
-      [p.id]
-    );
-    if (!lastRun.rows.length) return res.status(400).json({ error: 'No successful run to roll back' });
-
-    // If source and destination are the same, we can try to restore from dataset_versions snapshot
-    if (src.dataset_id && dst.dataset_id) {
-      const ver = await pool.query(
-        `SELECT * FROM dataset_versions WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1`,
-        [dst.dataset_id]
-      );
-      if (ver.rows.length && ver.rows[0].snapshot_table) {
-        const snap = ver.rows[0].snapshot_table;
-        const snapExists = await pool.query(`SELECT to_regclass($1)`, [snap]);
-        if (snapExists.rows[0].to_regclass) {
-          await pool.query(`TRUNCATE data_${dst.dataset_id}`);
-          await pool.query(`INSERT INTO data_${dst.dataset_id} SELECT * FROM ${snap}`);
-          const cnt = await pool.query(`SELECT COUNT(*) FROM data_${dst.dataset_id}`);
-          return res.json({ message: `Rolled back dataset ${dst.dataset_id} to snapshot ${snap}`, rows: parseInt(cnt.rows[0].count) });
-        }
-      }
-    }
-
-    // Mark last run as rolled_back
-    await pool.query(`UPDATE pipeline_runs SET status='rolled_back' WHERE id=$1`, [lastRun.rows[0].id]);
-    res.json({ message: 'Last run marked as rolled back. No snapshot table found — manual restore may be required.', run_id: lastRun.rows[0].id });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+    const owned = await pool.query('SELECT id FROM pipelines WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
+    if (!owned.rows.length) return res.status(404).json({ error: 'Pipeline not found' });
+    return res.status(409).json({
+      error: 'Pipeline rollback is unavailable because this pipeline has no durable per-run snapshot. Use dataset version rollback instead.'
+    });
+  } catch (err) { res.status(500).json({ error: 'Unable to check pipeline ownership' }); }
 });
 
 router.get('/:id/runs', authenticate, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM pipeline_runs WHERE pipeline_id=$1 ORDER BY started_at DESC LIMIT 20', [req.params.id]);
+    const result = await pool.query(`SELECT pr.* FROM pipeline_runs pr JOIN pipelines p ON p.id=pr.pipeline_id WHERE pr.pipeline_id=$1 AND p.created_by=$2 ORDER BY pr.started_at DESC LIMIT 20`, [req.params.id, req.user.id]);
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
