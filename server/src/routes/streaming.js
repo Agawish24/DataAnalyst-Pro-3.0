@@ -99,7 +99,7 @@ router.delete('/sources/:id', authenticate, async (req, res) => {
 });
 
 // SSE feed endpoint — real-time mock data stream
-router.get('/feed', (req, res) => {
+router.get('/feed', authenticate, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');

@@ -8,7 +8,9 @@ const router = express.Router();
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT p.*, u.name as creator_name FROM pipelines p LEFT JOIN users u ON p.created_by=u.id ORDER BY p.created_at DESC`
+      `SELECT p.*, u.name as creator_name FROM pipelines p LEFT JOIN users u ON p.created_by=u.id
+       WHERE p.created_by=$1 ORDER BY p.created_at DESC`,
+      [req.user.id]
     );
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -68,6 +70,13 @@ router.post('/:id/run', authenticate, async (req, res) => {
       const src = p.source_config || {};
 
       if (src.dataset_id) {
+        // Verify source dataset ownership
+        const srcCheck = await pool.query(
+          `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+          [src.dataset_id, req.user.id, req.user.role]
+        );
+        if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
+
         const data = await pool.query(`SELECT * FROM data_${src.dataset_id} LIMIT 10000`);
         let rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
         snapshots[src.dataset_id] = rows; // save for rollback
@@ -84,6 +93,13 @@ router.post('/:id/run', authenticate, async (req, res) => {
 
         const dst = p.destination_config || {};
         if (dst.dataset_id && rows.length) {
+          // Verify destination dataset ownership
+          const dstCheck = await pool.query(
+            `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+            [dst.dataset_id, req.user.id, req.user.role]
+          );
+          if (!dstCheck.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
+
           const cols = Object.keys(rows[0]);
           // Wrap TRUNCATE + batch INSERT in a transaction so destination is never left half-written
           const txClient = await pool.connect();
@@ -95,7 +111,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
               const batch = rows.slice(i, i + batchSize);
               const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
               const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-              await txClient.query(`INSERT INTO data_${dst.dataset_id} (${cols.map(c=>`"${c.replace(/"/g,'')}"`).join(',')}) VALUES ${vals}`, params);
+              await txClient.query(`INSERT INTO data_${dst.dataset_id} (${cols.map(c=>quotePgIdentifier(c)).join(',')}) VALUES ${vals}`, params);
             }
             await txClient.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, dst.dataset_id]);
             await txClient.query('COMMIT');

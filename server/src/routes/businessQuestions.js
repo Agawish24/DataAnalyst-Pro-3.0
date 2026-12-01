@@ -230,8 +230,15 @@ const buildRecommendations = (intent, findings, targetCol, mlSummary) => {
 };
 
 // ── Core analysis engine ─────────────────────────────────────────────────────
-const analyzeRootCause = async (question, datasetId) => {
-  // 1. Fetch data
+const analyzeRootCause = async (question, datasetId, userId, userRole) => {
+  // 1. Verify ownership
+  const dsCheck = await pool.query(
+    `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+    [datasetId, userId, userRole]
+  );
+  if (!dsCheck.rows.length) return { error: 'Dataset not found or access denied' };
+
+  // 2. Fetch data
   const [dataResult, datasetMeta] = await Promise.all([
     pool.query(`SELECT * FROM data_${datasetId} LIMIT 5000`),
     pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
@@ -369,7 +376,8 @@ const handleAnalyze = async (req, res) => {
     const dsId = datasetId || dataset_id;
     if (!question) return res.status(400).json({ error: 'Question required' });
     if (!dsId) return res.status(400).json({ error: 'Dataset required' });
-    const analysis = await analyzeRootCause(question, dsId);
+    const analysis = await analyzeRootCause(question, dsId, req.user.id, req.user.role);
+    if (analysis.error) return res.status(404).json({ error: analysis.error });
     await pool.query(
       'INSERT INTO business_questions (user_id, dataset_id, question, result) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
       [req.user.id, dsId, question, JSON.stringify(analysis)]
@@ -391,7 +399,10 @@ router.get('/', authenticate, async (req, res) => {
 
 router.get('/suggestions/:datasetId', authenticate, async (req, res) => {
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]);
+    const ds = await pool.query(
+      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
     const schema = ds.rows[0].schema || {};
     const cols = Object.keys(schema);

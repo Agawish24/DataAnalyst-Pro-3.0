@@ -53,7 +53,9 @@ router.get('/', authenticate, async (req, res) => {
     const result = await pool.query(
       `SELECT r.*, d.name as dataset_name, u.name as creator_name FROM reports r
        LEFT JOIN datasets d ON r.dataset_id=d.id LEFT JOIN users u ON r.created_by=u.id
-       ORDER BY r.created_at DESC`
+       WHERE r.created_by=$1 OR $2='admin'
+       ORDER BY r.created_at DESC`,
+      [req.user.id, req.user.role]
     );
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -63,6 +65,15 @@ const generateReport = async (req, res) => {
   try {
     const { name, dataset_id, dashboard_id, report_type = 'summary', include_sections = ['overview', 'quality', 'statistics', 'correlation'] } = req.body;
     if (!name) return res.status(400).json({ error: 'Name required' });
+
+    // Verify dataset access if dataset_id is provided
+    if (dataset_id) {
+      const dsCheck = await pool.query(
+        `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [dataset_id, req.user.id, req.user.role]
+      );
+      if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
+    }
 
     let profile = null, narrativeText = '';
     if (dataset_id) {

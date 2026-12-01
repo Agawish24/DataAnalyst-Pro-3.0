@@ -153,10 +153,12 @@ app.use('/api/causal', causalRouter);
 const { authenticate } = require('./middleware/auth');
 const pool = require('./db/pool');
 const crypto = require('crypto');
+const { validateReadOnlySql } = require('./utils/sqlGuard');
 
 // GET /api/users — list all users (admin team management)
 app.get('/api/users', authenticate, async (req, res) => {
   try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
     const r = await pool.query('SELECT id, name, email, role, created_at FROM users ORDER BY created_at DESC');
     res.json(r.rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -178,9 +180,15 @@ app.post('/api/alerts', authenticate, async (req, res) => {
   try {
     const { name, dataset_id, condition_sql, threshold_value, comparison_operator = '>', notification_channel = 'email', notification_config = {} } = req.body;
     if (!name || !dataset_id) return res.status(400).json({ error: 'name and dataset_id required' });
+
+    // Validate condition_sql if provided
+    const condition = condition_sql || 'TRUE';
+    const safeCondition = validateReadOnlySql(condition);
+    if (!safeCondition) return res.status(403).json({ error: 'condition_sql must be a SELECT-only read-only expression' });
+
     const r = await pool.query(
       'INSERT INTO alerts (name, dataset_id, condition_sql, threshold_value, comparison_operator, notification_channel, notification_config, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
-      [name, dataset_id, condition_sql || 'TRUE', threshold_value || null, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
+      [name, dataset_id, safeCondition, threshold_value || null, comparison_operator, notification_channel, JSON.stringify(notification_config), req.user.id]
     );
     res.status(201).json(r.rows[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }

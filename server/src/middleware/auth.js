@@ -7,7 +7,7 @@ if (!JWT_SECRET) throw new Error('JWT_SECRET environment variable is not set');
 
 const authenticate = async (req, res, next) => {
   try {
-    const apiKey = req.headers['x-api-key'] || req.query.api_key;
+    const apiKey = req.headers['x-api-key'];
     if (apiKey && apiKey.startsWith('das_')) {
       const result = await pool.query(
         `SELECT ak.*, u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role

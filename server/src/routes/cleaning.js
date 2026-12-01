@@ -27,8 +27,18 @@ const getOwnedDataset = async (req, datasetId, queryable = pool, lock = false) =
   return { dataset: result.rows[0] };
 };
 
+const MAX_ROWS_CLEANING = 50000;
+
 const getTableRows = async (datasetId, queryable = pool) => {
-  const data = await queryable.query(`SELECT * FROM "data_${datasetId}" ORDER BY row_index LIMIT 10000`);
+  const count = await queryable.query(`SELECT COUNT(*) as cnt FROM "data_${datasetId}"`);
+  const totalRows = parseInt(count.rows[0].cnt);
+  if (totalRows > MAX_ROWS_CLEANING) {
+    const err = new Error(`Dataset has ${totalRows.toLocaleString()} rows, which exceeds the cleaning limit of ${MAX_ROWS_CLEANING.toLocaleString()} rows. Apply filters or reduce the dataset size before cleaning.`);
+    err.statusCode = 400;
+    err.code = 'DATASET_TOO_LARGE';
+    throw err;
+  }
+  const data = await queryable.query(`SELECT * FROM "data_${datasetId}" ORDER BY row_index`);
   return data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
 };
 
@@ -131,7 +141,8 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
     res.json({ message: 'Cleaning applied', before, after: rows.length, removed: before - rows.length, preview: rows.slice(0, 5) });
   } catch (err) {
     if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({ error: 'Unable to apply cleaning operation' });
+    const status = err.statusCode || 500;
+    res.status(status).json({ error: err.code === 'DATASET_TOO_LARGE' ? err.message : 'Unable to apply cleaning operation' });
   } finally {
     if (client) client.release();
   }

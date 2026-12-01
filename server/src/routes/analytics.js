@@ -28,7 +28,13 @@ router.post('/:datasetId/regression', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId);
     const { x_column, y_column, target_column, target_col, feature_columns, feature_cols, target, features, ...rest } = req.body;
     const payload = { data: rows, target: target || y_column || target_column || target_col, features: features || feature_columns || feature_cols || (x_column ? [x_column] : undefined), ...rest };
     const response = await pyPost('/analytics/regression', payload, { timeout: 30000 });
@@ -43,7 +49,13 @@ router.post('/:datasetId/clustering', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId);
     const response = await pyPost('/analytics/clustering', { data: rows, ...req.body }, { timeout: 30000 });
     res.json(response.data);
   } catch (err) {
@@ -56,7 +68,13 @@ router.post('/:datasetId/classification', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId);
     const { target_column, targetColumn, feature_columns, featureColumns, target, features, ...rest } = req.body;
     const payload = { data: rows, target: target || target_column || targetColumn, features: features || feature_columns || featureColumns, ...rest };
     const response = await pyPost('/analytics/classification', payload, { timeout: 30000 });
@@ -71,7 +89,13 @@ router.post('/:datasetId/forecast', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId);
     const { dateCol, valueCol, date_col, value_col, ...rest } = req.body;
     const payload = { data: rows, date_column: dateCol || date_col || req.body.date_column, value_column: valueCol || value_col || req.body.value_column, ...rest };
     const response = await pyPost('/analytics/forecast', payload, { timeout: 60000 });
@@ -86,7 +110,13 @@ router.get('/:datasetId/outliers', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId);
     const response = await pyPost('/analytics/outliers', { data: rows, ...req.query }, { timeout: 15000 });
     res.json(response.data);
   } catch (err) {
@@ -99,7 +129,13 @@ router.post('/:datasetId/prescriptive', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId, 3000);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId, 3000);
     const { target_column, target_col, target, ...rest } = req.body;
     const payload = { rows, target_col: target_col || target_column || target, ...rest };
     const response = await pyPost('/prescriptive', payload, { timeout: 60000 });
@@ -114,7 +150,13 @@ router.post('/:datasetId/prophet', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId, 5000);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId, 5000);
     const { dateCol, valueCol, ...rest } = req.body;
     const payload = { rows, date_col: dateCol || req.body.date_col, value_col: valueCol || req.body.value_col, ...rest };
     const response = await pyPost('/prophet-forecast', payload, { timeout: 120000 });
@@ -129,7 +171,13 @@ router.post('/:datasetId/root-cause', authenticate, async (req, res) => {
   try {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
-    const rows = await getDatasetRows(req.params.datasetId, 5000);
+    const datasetId = req.params.datasetId;
+    const ds = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [datasetId, req.user.id, req.user.role]
+    );
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const rows = await getDatasetRows(datasetId, 5000);
     const { target_column, target_col, target, ...rest } = req.body;
     const payload = { rows, target_col: target_col || target_column || target, ...rest };
     const response = await pyPost('/root-cause', payload, { timeout: 30000 });
