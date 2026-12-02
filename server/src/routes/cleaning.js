@@ -101,7 +101,7 @@ const validateCleaningRequest = (operation, parameters, rows) => {
     if (!['mean', 'median', 'mode', 'zero', 'drop'].includes(parameters.strategy || 'mean')) {
       fail('Unsupported missing-value strategy');
     }
-  } else if (operation === 'drop_missing_rows') {
+  } else if (operation === 'drop_missing_rows' || operation === 'trim_strings') {
     requireColumnList(parameters.columns);
   } else if (operation === 'normalize') {
     requireColumn(parameters.column);
