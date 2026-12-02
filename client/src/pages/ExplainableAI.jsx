@@ -28,7 +28,8 @@ export default function ExplainableAI() {
     try {
       const featureCols = cols.filter(c => c !== target);
       const r = await api.post(`/explainable-ai/${activeDataset.id}/explain`,
-        { target_col: target, feature_cols: featureCols, task_type: taskType });
+        { target_col: target, feature_cols: featureCols, task_type: taskType },
+        { timeout: 150000 });
       setResult(r.data);
       setActivePdp(r.data.partial_dependence ? Object.keys(r.data.partial_dependence)[0] : null);
       toast.success('Explainability analysis complete');
