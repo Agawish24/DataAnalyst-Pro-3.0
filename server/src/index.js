@@ -88,7 +88,7 @@ const allowedOrigins = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
   : []; // empty in production — no origin reflection
 app.use(cors({ origin: allowedOrigins.length > 0 ? allowedOrigins : false, credentials: true }));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // General API rate limit — 2000 req / 15 min (generous for dev; tighten in prod)
