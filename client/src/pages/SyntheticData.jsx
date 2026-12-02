@@ -62,7 +62,7 @@ export default function SyntheticData() {
     try {
       const schemaArr = result.schema?.map(s => ({ name: s.name, type: s.type === 'integer' ? 'integer' : s.type === 'float' ? 'float' : 'text' }))
         || Object.keys(result.rows[0] || {}).map(k => ({ name: k, type: 'text' }));
-      const r = await api.post('/synthetic/save', { name: saveName, rows: result.rows, schema: schemaArr, description: `Generated via Synthetic Data Generator (${result.n_rows} rows)` });
+      const r = await api.post('/synthetic/save', { name: saveName, rows: result.rows, schema: schemaArr, description: `Generated via Synthetic Data Generator (${result.n_rows} rows)` }, { timeout: 60000 });
       toast.success(r.data.message);
     } catch (e) {
       toast.error(e.response?.data?.error || e.message || 'Save failed');
