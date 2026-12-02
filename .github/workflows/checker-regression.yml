@@ -29,6 +29,9 @@ jobs:
           python-version: "3.11"
       - name: Compile checker and tests
         run: python -m py_compile python-service/checker.py python-service/torture_test.py
+      - name: Test benchmark metric accounting
+        working-directory: python-service
+        run: python -m unittest -v test_torture_test_metrics.py
       - name: Run checker regression suite
         working-directory: python-service
         run: python torture_test.py
