@@ -223,14 +223,21 @@ async function createSchema() {
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS alert_history (
-    id SERIAL PRIMARY KEY, alert_id INTEGER, status TEXT DEFAULT 'sent',
-    message TEXT, created_at TIMESTAMP DEFAULT NOW()
+    id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
+    webhook_id INTEGER REFERENCES webhooks(id) ON DELETE CASCADE,
+    triggered_value NUMERIC, status TEXT DEFAULT 'sent', response_code INTEGER,
+    narrative TEXT, metadata JSONB DEFAULT '{}'::jsonb,
+    message TEXT, triggered_at TIMESTAMP DEFAULT NOW(), created_at TIMESTAMP DEFAULT NOW()
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS webhooks (
     id SERIAL PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
     method TEXT DEFAULT 'POST', event_type TEXT DEFAULT 'manual',
     threshold_column TEXT, threshold_value NUMERIC, threshold_operator TEXT,
+    rules JSONB DEFAULT '[]'::jsonb, rule_logic TEXT DEFAULT 'OR',
+    severity TEXT DEFAULT 'medium', channel TEXT DEFAULT 'webhook',
+    channel_config JSONB DEFAULT '{}'::jsonb, headers JSONB DEFAULT '{}'::jsonb,
+    payload_template TEXT, min_interval_minutes NUMERIC, shared BOOLEAN DEFAULT false,
     is_active BOOLEAN DEFAULT true, dataset_id INTEGER,
     last_triggered TIMESTAMP, trigger_count INTEGER DEFAULT 0,
     created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
@@ -241,7 +248,7 @@ async function createSchema() {
     name TEXT NOT NULL, key_hash TEXT NOT NULL, key_prefix TEXT NOT NULL,
     scopes TEXT[] DEFAULT '{}', last_used TIMESTAMP,
     request_count INTEGER DEFAULT 0, is_active BOOLEAN DEFAULT true,
-    created_at TIMESTAMP DEFAULT NOW()
+    expires_at TIMESTAMP, created_at TIMESTAMP DEFAULT NOW()
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS integration_credentials (
@@ -272,6 +279,12 @@ async function createSchema() {
   await q(`CREATE TABLE IF NOT EXISTS lineage_edges (
     id SERIAL PRIMARY KEY, source_node TEXT NOT NULL, target_node TEXT NOT NULL,
     relationship TEXT NOT NULL, created_at TIMESTAMP DEFAULT NOW()
+  )`);
+
+  await q(`CREATE TABLE IF NOT EXISTS lineage_events (
+    id BIGSERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL, actor TEXT, metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS geo_layers (
