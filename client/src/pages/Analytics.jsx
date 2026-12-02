@@ -34,10 +34,10 @@ export default function Analytics() {
     setLoading(true); setError(null); setResult(null);
     try {
       let res;
-      if (activeModule === 'regression') res = await api.post(`/analytics/${activeDataset.id}/regression`, { target: config.target, features: config.features.length ? config.features : numericCols.filter(c => c !== config.target), model: config.model });
-      else if (activeModule === 'clustering') res = await api.post(`/analytics/${activeDataset.id}/clustering`, { features: config.features.length ? config.features : numericCols, n_clusters: config.n_clusters });
-      else if (activeModule === 'classification') res = await api.post(`/analytics/${activeDataset.id}/classification`, { target: config.target, features: config.features.length ? config.features : numericCols.filter(c => c !== config.target), model: config.model });
-      else if (activeModule === 'forecast') res = await api.post(`/analytics/${activeDataset.id}/forecast`, { value_column: config.value_column, date_column: config.date_column, periods: config.periods, method: config.method });
+      if (activeModule === 'regression') res = await api.post(`/analytics/${activeDataset.id}/regression`, { target: config.target, features: config.features.length ? config.features : numericCols.filter(c => c !== config.target), model: config.model }, { timeout: 45000 });
+      else if (activeModule === 'clustering') res = await api.post(`/analytics/${activeDataset.id}/clustering`, { features: config.features.length ? config.features : numericCols, n_clusters: config.n_clusters }, { timeout: 45000 });
+      else if (activeModule === 'classification') res = await api.post(`/analytics/${activeDataset.id}/classification`, { target: config.target, features: config.features.length ? config.features : numericCols.filter(c => c !== config.target), model: config.model }, { timeout: 45000 });
+      else if (activeModule === 'forecast') res = await api.post(`/analytics/${activeDataset.id}/forecast`, { value_column: config.value_column, date_column: config.date_column, periods: config.periods, method: config.method }, { timeout: 75000 });
       else if (activeModule === 'outliers') res = await api.get(`/analytics/${activeDataset.id}/outliers`);
       setResult(res.data);
     } catch (err) {
