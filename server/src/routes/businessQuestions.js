@@ -253,17 +253,19 @@ const buildRecommendations = (intent, findings, targetCol, mlSummary) => {
 
 // ── Core analysis engine ─────────────────────────────────────────────────────
 const analyzeRootCause = async (question, datasetId, userId, userRole) => {
-  // 1. Verify ownership
+  const parsedDatasetId = Number(datasetId);
+  if (!Number.isSafeInteger(parsedDatasetId) || parsedDatasetId <= 0) return { error: 'Invalid dataset ID' };
+  // 1. Verify ownership before interpolating the numeric table identifier.
   const dsCheck = await pool.query(
     `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-    [datasetId, userId, userRole]
+    [parsedDatasetId, userId, userRole]
   );
   if (!dsCheck.rows.length) return { error: 'Dataset not found or access denied' };
 
   // 2. Fetch data
   const [dataResult, datasetMeta] = await Promise.all([
-    pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT 5000`),
-    pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
+    pool.query(`SELECT * FROM data_${parsedDatasetId} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 5000`, [parsedDatasetId]),
+    pool.query('SELECT * FROM datasets WHERE id=$1', [parsedDatasetId]),
   ]);
 
   const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
@@ -275,7 +277,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
     version: '1.0',
     row_count: ds.row_count || rows.length,
     imported: ds.created_at ? new Date(ds.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : 'Unknown',
-    dataset_id: datasetId,
+    dataset_id: parsedDatasetId,
     checksum: ds.checksum || null,
     source_type: ds.source_type || 'uploaded',
   } : null;
@@ -364,7 +366,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
   // 8. Fetch lineage info (non-blocking)
   let lineage = null;
   try {
-    const lin = await pool.query('SELECT * FROM lineage_events WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1', [datasetId]);
+    const lin = await pool.query('SELECT * FROM lineage_events WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1', [parsedDatasetId]);
     if (lin.rows.length) lineage = { event: lin.rows[0].event_type, timestamp: lin.rows[0].created_at, actor: lin.rows[0].actor };
   } catch {}
 
@@ -391,7 +393,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
       sourceRowsTotal: Number(ds?.row_count) || rows.length,
       rowsSampled: rows.length < (Number(ds?.row_count) || rows.length),
       anomalyRowsAnalyzed: Math.min(rows.length, 3000),
-      anomalySampleStrategy: 'Deterministic evenly spaced rows across the loaded row-index range',
+      anomalySampleStrategy: 'Deterministic pseudo-random sample across the full dataset, then evenly spaced down to 3,000 rows for anomaly analysis',
       numericColumns: numericCols.length,
       categoricalColumns: categoricalCols.length,
       columns: cols.length,
@@ -402,10 +404,10 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
 // ── Routes ───────────────────────────────────────────────────────────────────
 const handleAnalyze = async (req, res) => {
   try {
-    const { question, datasetId, dataset_id } = req.body;
-    const dsId = datasetId || dataset_id;
-    if (!question) return res.status(400).json({ error: 'Question required' });
-    if (!dsId) return res.status(400).json({ error: 'Dataset required' });
+    const { question, datasetId, dataset_id } = req.body || {};
+    const dsId = datasetId ?? dataset_id;
+    if (typeof question !== 'string' || !question.trim()) return res.status(400).json({ error: 'Question required' });
+    if (dsId === undefined || dsId === null || dsId === '') return res.status(400).json({ error: 'Dataset required' });
     const analysis = await analyzeRootCause(question, dsId, req.user.id, req.user.role);
     if (analysis.error) return res.status(404).json({ error: analysis.error });
     let historyId = null;
