@@ -70,12 +70,24 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       return res.status(400).json({ error: 'Unsupported file type. Use CSV, Excel, or JSON.' });
     }
 
-    if (!Array.isArray(rows) || !rows.length) {
+    if (!Array.isArray(rows) || !rows.length || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
       fs.unlinkSync(filePath);
-      return res.status(400).json({ error: 'File must contain a non-empty array of records' });
+      return res.status(400).json({ error: 'File must contain a non-empty array of record objects' });
     }
 
     const originalCols = Object.keys(rows[0]);
+    if (!originalCols.length) {
+      fs.unlinkSync(filePath);
+      return res.status(400).json({ error: 'Records must contain at least one column' });
+    }
+    const inconsistentRow = rows.findIndex(row => {
+      const keys = Object.keys(row);
+      return keys.length !== originalCols.length || originalCols.some(col => !Object.prototype.hasOwnProperty.call(row, col));
+    });
+    if (inconsistentRow !== -1) {
+      fs.unlinkSync(filePath);
+      return res.status(400).json({ error: `Record ${inconsistentRow + 1} has a different column set from the first record` });
+    }
     const safeCols = normalizeColumnNames(originalCols);
     const schema = originalCols.map((col, index) => {
       const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
