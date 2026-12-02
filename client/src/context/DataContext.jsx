@@ -4,6 +4,11 @@ import toast from 'react-hot-toast';
 
 const DataContext = createContext(null);
 
+const getRequestFailure = (error) => ({
+  status: error?.response?.status ?? null,
+  message: error?.response?.data?.error || error?.message || 'Unknown request failure',
+});
+
 export const DataProvider = ({ children }) => {
   const [datasets, setDatasets] = useState([]);
   const [activeDataset, setActiveDataset] = useState(null);
@@ -19,13 +24,15 @@ export const DataProvider = ({ children }) => {
     try {
       setLoading(true);
       const res = await api.get('/datasets');
-      if (requestGenRef.current !== gen) return; // ignore responses from an earlier generation (e.g. after logout)
+      if (requestGenRef.current !== gen) return;
       setDatasets(res.data);
       shownErrorRef.current = false;
-    } catch {
+    } catch (error) {
+      const failure = getRequestFailure(error);
+      console.error('[DataContext] Dataset list request failed', failure);
       if (!shownErrorRef.current) {
         shownErrorRef.current = true;
-        toast.error('Failed to load datasets');
+        toast.error(failure.status ? `Failed to load datasets (HTTP ${failure.status})` : 'Failed to load datasets (network error)');
       }
     } finally {
       setLoading(false);
@@ -49,11 +56,11 @@ export const DataProvider = ({ children }) => {
   };
 
   const clearDatasets = useCallback(() => {
-      requestGenRef.current += 1;
-      fetchingRef.current = false; // reset fetch lock so the next user's fetch can proceed
-      setDatasets([]);
-      setActiveDataset(null);
-    }, []);
+    requestGenRef.current += 1;
+    fetchingRef.current = false;
+    setDatasets([]);
+    setActiveDataset(null);
+  }, []);
 
   const selectDataset = async (dataset) => {
     const id = typeof dataset === 'number' ? dataset : dataset?.id;
@@ -61,12 +68,16 @@ export const DataProvider = ({ children }) => {
     const gen = requestGenRef.current;
     try {
       const res = await api.get(`/datasets/${id}`);
-      if (requestGenRef.current !== gen) return; // ignore responses from an earlier generation (e.g. after logout)
+      if (requestGenRef.current !== gen) return;
       setActiveDataset(res.data);
-    } catch {
+    } catch (error) {
       if (requestGenRef.current === gen) {
+        const failure = getRequestFailure(error);
+        console.error('[DataContext] Dataset detail request failed', { datasetId: id, ...failure });
         setActiveDataset(null);
-        toast.error('Unable to load the selected dataset');
+        toast.error(failure.status
+          ? `Unable to load selected dataset (HTTP ${failure.status})`
+          : 'Unable to load selected dataset (network error)');
       }
     }
   };
