@@ -82,7 +82,6 @@ router.post('/:id/run', authenticate, async (req, res) => {
     const runId = runRes.rows[0].id;
 
     let rowsProcessed = 0, error = null, result = {};
-    const snapshots = {}; // dataset_id → rows before transform (for rollback)
 
     try {
       const steps = p.steps || [];
@@ -102,7 +101,6 @@ router.post('/:id/run', authenticate, async (req, res) => {
 
           const data = await pool.query(`SELECT * FROM "data_${src.dataset_id}"`);
         let rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
-        snapshots[src.dataset_id] = rows; // save for rollback
         const before = rows.length;
 
         for (const step of steps) {
@@ -161,7 +159,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
       'UPDATE pipeline_runs SET status=$1, finished_at=NOW(), rows_processed=$2, error_message=$3 WHERE id=$4',
       [error ? 'failed' : 'success', rowsProcessed, error, runId]
     );
-    res.json({ run_id: runId, status: error ? 'failed' : 'success', rowsProcessed, result, error, can_rollback: Object.keys(snapshots).length > 0 });
+    res.json({ run_id: runId, status: error ? 'failed' : 'success', rowsProcessed, result, error, can_rollback: Boolean(dst.dataset_id) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
