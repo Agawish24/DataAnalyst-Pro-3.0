@@ -344,6 +344,14 @@ async function ensureMissingTables() {
       last_validated_at TIMESTAMP, last_score INTEGER,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS business_questions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      dataset_id INTEGER,
+      question TEXT NOT NULL,
+      answer JSONB DEFAULT '{}',
+      created_at TIMESTAMP DEFAULT NOW()
+    )`);
     // Compatibility migrations for existing production databases.
     // ALTER TABLE IF EXISTS keeps startup safe when an optional feature table is absent.
     await pool.query(`
@@ -359,6 +367,12 @@ async function ensureMissingTables() {
       ALTER TABLE IF EXISTS public.scenarios ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft';
       ALTER TABLE IF EXISTS public.scenarios ADD COLUMN IF NOT EXISTS audit_trail JSONB DEFAULT '[]'::jsonb;
       ALTER TABLE IF EXISTS public.scenarios ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
+
+      ALTER TABLE IF EXISTS public.business_questions ADD COLUMN IF NOT EXISTS user_id INTEGER;
+      ALTER TABLE IF EXISTS public.business_questions ADD COLUMN IF NOT EXISTS dataset_id INTEGER;
+      ALTER TABLE IF EXISTS public.business_questions ADD COLUMN IF NOT EXISTS question TEXT;
+      ALTER TABLE IF EXISTS public.business_questions ADD COLUMN IF NOT EXISTS answer JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE IF EXISTS public.business_questions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
     `);
     console.log('[startup] Core tables verified/created');
   } catch (e) {
