@@ -187,9 +187,11 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
       }
     }
 
-    // Mark last run as rolled_back
-    await pool.query(`UPDATE pipeline_runs SET status='rolled_back' WHERE id=$1`, [lastRun.rows[0].id]);
-    res.json({ message: 'Last run marked as rolled back. No snapshot table found — manual restore may be required.', run_id: lastRun.rows[0].id });
+    return res.status(409).json({
+      error: 'Rollback unavailable: no persisted snapshot exists for the last successful run. The run was not marked as rolled back.',
+      run_id: lastRun.rows[0].id,
+      rolled_back: false,
+    });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
