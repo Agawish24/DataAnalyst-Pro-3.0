@@ -26,7 +26,7 @@ echo "[start.sh] Database schema ready."
 # Use PYTHON_PORT=8000 explicitly so Python doesn't grab Railway's PORT=8080.
 echo "[start.sh] Starting Python analytics service on localhost:8000..."
 cd "$ROOT_DIR/python-service"
-PYTHON_PORT=8000 python3 app.py &
+PYTHON_PORT=8000 gunicorn --bind 0.0.0.0:8000 --workers 1 --worker-class gthread --threads 4 --timeout 210 --graceful-timeout 30 --access-logfile - --error-logfile - app:app &
 PYTHON_PID=$!
 echo "[start.sh] Python PID: $PYTHON_PID"
 
