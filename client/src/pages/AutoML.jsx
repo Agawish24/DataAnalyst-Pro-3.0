@@ -456,7 +456,11 @@ export default function AutoML() {
                     <span style={{ color: '#4b5563', fontWeight: 400, fontSize: 12 }}>— click to expand CV fold scores</span>
                   </div>
                   {Object.entries(result.all_scores || {})
-                    .sort(([, a], [, b]) => (b || 0) - (a || 0))
+                    .sort(([, a], [, b]) => {
+                      const scoreA = a === null || a === undefined || !Number.isFinite(Number(a)) ? -Infinity : Number(a);
+                      const scoreB = b === null || b === undefined || !Number.isFinite(Number(b)) ? -Infinity : Number(b);
+                      return scoreB - scoreA;
+                    })
                     .map(([name, score]) => (
                       <ModelDetailCard key={name} name={name} score={score} metric={result.metric}
                         detail={result.model_details?.[name]}
