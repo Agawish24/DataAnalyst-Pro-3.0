@@ -227,7 +227,10 @@ router.delete('/charts/:id', authenticate, async (req, res) => {
 router.get('/governance/:datasetId', authenticate, async (req, res) => {
   try {
     const dsId = req.params.datasetId;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
+    const ds = await pool.query(
+      'SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [dsId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
 
     const schema = ds.rows[0].schema || [];
