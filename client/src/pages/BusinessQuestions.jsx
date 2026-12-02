@@ -362,7 +362,7 @@ export default function BusinessQuestions() {
     setResult(null);
     setTab('overview');
     try {
-      const res = await api.post('/business-questions/analyze', { question: q, dataset_id: selectedDataset.id });
+      const res = await api.post('/business-questions/analyze', { question: q, dataset_id: selectedDataset.id }, { timeout: 60000 });
       setResult(res.data);
       setQuestion(q);
       const anomalyCount = res.data.anomalyData?.summary?.anomalies_found || 0;
