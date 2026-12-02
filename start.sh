@@ -63,5 +63,13 @@ cleanup() {
 }
 trap cleanup SIGTERM SIGINT
 
-wait $NODE_PID
+set +e
+wait -n "$PYTHON_PID" "$NODE_PID"
+CHILD_STATUS=$?
+set -e
+echo "[start.sh] ERROR: A supervised service exited unexpectedly (status $CHILD_STATUS); stopping the sibling process."
+kill "$PYTHON_PID" "$NODE_PID" 2>/dev/null || true
+wait "$PYTHON_PID" 2>/dev/null || true
+wait "$NODE_PID" 2>/dev/null || true
+exit 1
 echo "[start.sh] Node.js exited."
