@@ -215,7 +215,9 @@ const cleanText = (rows, column, options = {}) => {
     if (val === null || val === undefined) return row;
     let s = String(val);
     if (options.lowercase !== false) s = s.toLowerCase();
-    if (options.removePunctuation !== false) s = s.replace(/[^\w\s]/g, ' ');
+    // Preserve letters, numbers, and combining marks across scripts
+    // (including Arabic and accented Latin text); remove punctuation only.
+    if (options.removePunctuation !== false) s = s.replace(/[^\p{L}\p{N}\p{M}_\s]/gu, ' ');
     if (options.collapseWhitespace !== false) s = s.replace(/\s+/g, ' ').trim();
     return { ...row, [column]: s };
   });
