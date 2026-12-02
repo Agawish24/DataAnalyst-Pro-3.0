@@ -2,10 +2,10 @@
 const toNumeric = (val) => {
   if (val === null || val === undefined || val === '') return NaN;
   const n = Number(val);
-  if (!isNaN(n)) return n;
+  if (Number.isFinite(n)) return n;
   // ISO date / datetime strings
   const d = new Date(val);
-  if (!isNaN(d.getTime())) return d.getTime();
+  if (Number.isFinite(d.getTime())) return d.getTime();
   return NaN;
 };
 
@@ -30,7 +30,7 @@ const quantile = (sorted, q) => {
 
 const computeStats = (rows, column) => {
   const raw = rows.map(r => r[column]);
-  const vals = raw.map(toNumeric).filter(n => !isNaN(n));
+  const vals = raw.map(toNumeric).filter(Number.isFinite);
   if (!vals.length) return null;
   const sorted = [...vals].sort((a, b) => a - b);
   const n = vals.length;
@@ -41,12 +41,12 @@ const computeStats = (rows, column) => {
   const q1 = quantile(sorted, 0.25);
   const median = quantile(sorted, 0.5);
   const q3 = quantile(sorted, 0.75);
-  const freq = {};
-  vals.forEach(v => freq[v] = (freq[v] || 0) + 1);
-  const maxFreq = Math.max(...Object.values(freq));
-  const modes = Object.entries(freq)
+  const freq = new Map();
+  vals.forEach(v => freq.set(v, (freq.get(v) || 0) + 1));
+  const maxFreq = Math.max(...freq.values());
+  const modes = [...freq.entries()]
     .filter(([_, c]) => c === maxFreq)
-    .map(([v]) => parseFloat(v))
+    .map(([v]) => v)
     .sort((a, b) => a - b);
   const mode = maxFreq === 1 && n > 1 ? null : (modes.length === 1 ? modes[0] : modes);
   const iqr = q3 - q1;
@@ -90,7 +90,7 @@ const computeStats = (rows, column) => {
 const computeCorrelation = (rows, col1, col2) => {
   const pairs = rows
     .map(r => [toNumeric(r[col1]), toNumeric(r[col2])])
-    .filter(([a, b]) => !isNaN(a) && !isNaN(b));
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
   if (pairs.length < 2) return null;
   const n = pairs.length;
   const xs = pairs.map(p => p[0]);
@@ -123,36 +123,40 @@ const computeFullSummary = (rows) => {
       continue;
     }
 
-    const nums = vals.map(toNumeric).filter(n => !isNaN(n));
-    const dateCol = isDateLike(vals);
+    const nums = vals.map(toNumeric).filter(Number.isFinite);
+    const parsedDates = vals.map(v => new Date(v)).filter(d => Number.isFinite(d.getTime()));
+    const dateCol = isDateLike(vals) && parsedDates.length > vals.length * 0.7;
 
     if (dateCol) {
       // Date column — show as categorical, do NOT compute epoch correlation stats
-      const freq = {};
+      const freq = new Map();
       vals.forEach(v => {
         const d = new Date(v);
-        const key = isNaN(d.getTime()) ? v : d.toISOString().slice(0, 10);
-        freq[key] = (freq[key] || 0) + 1;
+        const key = Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : String(v);
+        freq.set(key, (freq.get(key) || 0) + 1);
       });
-      const topValues = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([v, c]) => ({ value: v, count: c }));
+      const topValues = [...freq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([v, c]) => ({ value: v, count: c }));
       summary[col] = {
         type: 'date',
         count: nonNullCount,
-        unique: Object.keys(freq).length,
+        unique: freq.size,
         missing, missingPct,
         topValues,
-        min: vals.length ? new Date(Math.min(...vals.map(v => new Date(v).getTime()))).toISOString().slice(0, 10) : null,
-        max: vals.length ? new Date(Math.max(...vals.map(v => new Date(v).getTime()))).toISOString().slice(0, 10) : null,
+        min: parsedDates.length ? new Date(Math.min(...parsedDates.map(d => d.getTime()))).toISOString().slice(0, 10) : null,
+        max: parsedDates.length ? new Date(Math.max(...parsedDates.map(d => d.getTime()))).toISOString().slice(0, 10) : null,
       };
     } else if (nums.length > vals.length * 0.5) {
       // Numeric column
       summary[col] = { type: 'numeric', missing, missingPct, ...computeStats(rows, col) };
     } else {
       // Categorical column
-      const freq = {};
-      vals.forEach(v => freq[String(v)] = (freq[String(v)] || 0) + 1);
-      const topValues = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([v, c]) => ({ value: v, count: c }));
-      summary[col] = { type: 'categorical', count: nonNullCount, unique: Object.keys(freq).length, missing, missingPct, topValues };
+      const freq = new Map();
+      vals.forEach(v => {
+        const key = String(v);
+        freq.set(key, (freq.get(key) || 0) + 1);
+      });
+      const topValues = [...freq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([v, c]) => ({ value: v, count: c }));
+      summary[col] = { type: 'categorical', count: nonNullCount, unique: freq.size, missing, missingPct, topValues };
     }
   }
   return summary;
