@@ -75,12 +75,13 @@ const FindingCard = ({ finding, i }) => {
 // ── Method agreement mini-chart ───────────────────────────────────────────────
 const MethodAgreementPanel = ({ summary }) => {
   if (!summary) return null;
-  const methods = [
-    { key: 'zscore_flagged', label: 'Z-Score', color: METHOD_COLOR.zscore },
-    { key: 'iqr_flagged', label: 'IQR', color: METHOD_COLOR.iqr },
-    { key: 'isolation_forest_flagged', label: 'Isolation Forest', color: METHOD_COLOR.isolation_forest },
-    { key: 'dbscan_flagged', label: 'DBSCAN', color: METHOD_COLOR.dbscan },
+  const methodDefinitions = [
+    { id: 'zscore', key: 'zscore_flagged', label: 'Z-Score', color: METHOD_COLOR.zscore },
+    { id: 'iqr', key: 'iqr_flagged', label: 'IQR', color: METHOD_COLOR.iqr },
+    { id: 'isolation_forest', key: 'isolation_forest_flagged', label: 'Isolation Forest', color: METHOD_COLOR.isolation_forest },
+    { id: 'dbscan', key: 'dbscan_flagged', label: 'DBSCAN', color: METHOD_COLOR.dbscan },
   ];
+  const methods = methodDefinitions.filter(m => !Array.isArray(summary.methods) || summary.methods.includes(m.id));
   const max = Math.max(...methods.map(m => summary.methods_agreement?.[m.key] || 0), 1);
 
   return (
@@ -120,9 +121,14 @@ const MethodAgreementPanel = ({ summary }) => {
         </div>
         <div style={{ textAlign: 'center' }}>
           <div style={{ color: '#9ca3af', fontWeight: 700, fontSize: 18 }}>{summary.anomaly_rate || 0}%</div>
-          <div style={{ color: '#6b7280', fontSize: 11 }}>Anomaly Rate<br />of dataset</div>
+          <div style={{ color: '#6b7280', fontSize: 11 }}>Anomaly Rate<br />of analyzed sample</div>
         </div>
       </div>
+      {Object.entries(summary.methods_skipped || {}).map(([method, reason]) => (
+        <div key={method} style={{ marginTop: 10, color: '#f59e0b', fontSize: 11 }}>
+          {method.replace(/_/g, ' ')} skipped: {reason}
+        </div>
+      ))}
     </div>
   );
 };
