@@ -22,7 +22,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     if (rows.length < 20) return res.status(400).json({ error: 'Need at least 20 rows for causal inference' });
 
-    const pyRes = await pyPost('/causal', { rows, treatment_col, outcome_col, control_cols }, { timeout: 120000 });
+    const pyRes = await pyPost('/causal', { rows, treatment_col, outcome_col, control_cols }, { timeout: 140000 });
     res.json({ ...pyRes.data, dataset: metaResult.rows[0]?.name });
   } catch (err) {
     return respondPythonError(res, err);
