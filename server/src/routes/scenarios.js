@@ -184,19 +184,36 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
   try {
     const { variables, iterations = 10000, scenario_id, dataset_id, scenario_name, baseline_value } = req.body;
 
+    let authorizedDatasetId = dataset_id || null;
+    if (scenario_id) {
+      const scenarioCheck = await pool.query(
+        'SELECT id, dataset_id FROM scenarios WHERE id=$1 AND (created_by=$2 OR $3=\'admin\')',
+        [scenario_id, req.user.id, req.user.role]
+      );
+      if (!scenarioCheck.rows.length) return res.status(404).json({ error: 'Scenario not found or access denied' });
+      const scenarioDatasetId = scenarioCheck.rows[0].dataset_id;
+      if (authorizedDatasetId && scenarioDatasetId && String(authorizedDatasetId) !== String(scenarioDatasetId)) {
+        return res.status(400).json({ error: 'dataset_id does not match the selected scenario' });
+      }
+      if (!authorizedDatasetId) authorizedDatasetId = scenarioDatasetId || null;
+    }
+
+    let datasetName = 'unknown dataset';
+    if (authorizedDatasetId) {
+      const datasetCheck = await pool.query(
+        'SELECT name FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+        [authorizedDatasetId, req.user.id, req.user.role]
+      );
+      if (!datasetCheck.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
+      datasetName = datasetCheck.rows[0].name;
+    }
+
     const pyRes = await pyPost('/monte-carlo', {
       variables, iterations, baseline_value: baseline_value || 0
     }, { timeout: 60000 });
 
     const mcResult = pyRes.data;
     const runAt = new Date().toISOString();
-
-    // Fetch dataset name for governance
-    let datasetName = 'unknown dataset';
-    if (dataset_id) {
-      const m = await pool.query('SELECT name FROM datasets WHERE id=$1', [dataset_id]).catch(() => ({ rows: [] }));
-      datasetName = m.rows[0]?.name || datasetName;
-    }
 
     const scName = scenario_name || 'Unnamed Scenario';
 
@@ -218,7 +235,7 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
 
     // Lineage event + scenario last_result update in parallel
     await Promise.all([
-      writeLineage(dataset_id, 'monte_carlo_run', `user:${req.user.id}`, {
+      writeLineage(authorizedDatasetId, 'monte_carlo_run', `user:${req.user.id}`, {
         scenario_name: scName, iterations, mean: mcResult.mean, std: mcResult.std, run_at: runAt,
         variables: (variables || []).length,
       }),
