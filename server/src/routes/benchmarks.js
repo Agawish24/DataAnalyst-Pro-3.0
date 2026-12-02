@@ -26,7 +26,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const queryMs = Date.now() - qt0;
 
     const t0 = Date.now();
-    const pyRes = await pyPost('/benchmark', { rows, target_col, feature_cols, task_type }, { timeout: 180000 });
+    const pyRes = await pyPost('/benchmark', { rows, target_col, feature_cols, task_type }, { timeout: 200000 });
     const totalMs = Date.now() - t0;
 
     await pool.query(
