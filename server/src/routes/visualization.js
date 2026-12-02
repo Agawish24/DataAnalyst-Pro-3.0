@@ -139,7 +139,8 @@ router.post('/scatter', authenticate, async (req, res) => {
     const rowCount = ds.rows[0].row_count || 0;
     // Use tablesample for very large datasets
     const sample = rowCount > 100000 ? `TABLESAMPLE SYSTEM(${Math.min(100, Math.ceil(limit / rowCount * 100 + 5))})` : '';
-    const sql = `SELECT "${xKey}"::numeric AS x, "${yKey}"::numeric AS y FROM "data_${datasetId}" ${sample} ${clause} WHERE "${xKey}" IS NOT NULL AND "${yKey}" IS NOT NULL LIMIT $${params.length + 1}`;
+    const nonNullFilter = `${clause ? "AND" : "WHERE"} "${xKey}" IS NOT NULL AND "${yKey}" IS NOT NULL`;
+    const sql = `SELECT "${xKey}"::numeric AS x, "${yKey}"::numeric AS y FROM "data_${datasetId}" ${sample} ${clause} ${nonNullFilter} LIMIT ${params.length + 1}`;
 
     const result = await pool.query(sql, [...params, parseInt(limit)]);
     res.json({ rows: result.rows.filter(r => r.x !== null && r.y !== null), datasetName: ds.rows[0].name, sampled: rowCount > 100000 });
