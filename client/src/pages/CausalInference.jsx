@@ -130,7 +130,7 @@ export default function CausalInference() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12, marginBottom: 16 }}>
             {[
               { label: 'Naive ATE', val: result.ate_estimates?.naive_ate?.toFixed(4), color: '#6366f1' },
-              { label: 'IPW ATE', val: result.ate_estimates?.ipw_ate?.toFixed(4), color: '#8b5cf6' },
+              { label: 'IPW ATE', val: result.ate_estimates?.ipw_ate != null ? result.ate_estimates.ipw_ate.toFixed(4) : (result.ate_estimates?.ipw_failed ? 'Failed' : 'Not performed'), color: '#8b5cf6' },
               { label: '95% CI', val: result.confidence_interval?.lower != null && result.confidence_interval?.upper != null
                 ? `[${result.confidence_interval.lower.toFixed(3)}, ${result.confidence_interval.upper.toFixed(3)}]`
                 : 'Unavailable', color: '#6b7280' },
