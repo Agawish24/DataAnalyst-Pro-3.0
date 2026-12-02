@@ -290,14 +290,14 @@ def classification():
             return jsonify({'error': 'Classification requires at least two target classes'}), 400
         if class_counts.min() < 2:
             return jsonify({'error': 'Each target class needs at least two samples for a stratified train/test split'}), 400
-        test_count = max(len(class_values), int(np.ceil(len(y) * 0.2)))
-        if test_count >= len(y) or len(y) - test_count < len(class_values):
-            return jsonify({'error': 'Not enough rows to represent every class in both train and test partitions'}), 400
-
-        # Stratified split requires enough examples of every class in both partitions.
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=test_count, random_state=42, stratify=y
-        )
+        # Allocate test rows within each class so even rare classes appear
+        # in both partitions (StratifiedShuffleSplit can omit rare classes).
+        try:
+            train_indices, test_indices = stratified_split_indices(y, test_fraction=0.2, random_state=42)
+        except ValueError as split_error:
+            return jsonify({'error': str(split_error)}), 400
+        X_train, X_test = X.iloc[train_indices], X.iloc[test_indices]
+        y_train, y_test = y[train_indices], y[test_indices]
         scaler = StandardScaler()
         X_train_s = scaler.fit_transform(X_train)
         X_test_s = scaler.transform(X_test)
