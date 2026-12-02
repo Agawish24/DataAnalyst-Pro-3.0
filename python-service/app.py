@@ -2117,15 +2117,33 @@ def causal():
         ipw_failed, reg_failed = False, False
         ps_mean_treated, ps_mean_control = None, None
 
-        # Encode controls once so category-to-code mappings remain stable
-        # across the original fit and every bootstrap replicate.
+        # Encode categorical controls with one-hot columns, not arbitrary
+        # integer labels that impose a false ordering on nominal categories.
+        # Build the matrix once so every bootstrap replicate uses identical columns.
         Xc = None
         if control_cols:
             Xc_frame = df_valid[control_cols].copy()
-            for col in Xc_frame.select_dtypes(include=['object', 'category', 'bool']).columns:
-                Xc_frame[col] = LabelEncoder().fit_transform(Xc_frame[col].astype(str))
-            Xc = Xc_frame.apply(pd.to_numeric, errors='coerce')
-            Xc = Xc.fillna(Xc.mean(numeric_only=True)).fillna(0).values
+            categorical_controls = [
+                col for col in control_cols
+                if (not pd.api.types.is_numeric_dtype(Xc_frame[col])
+                    or pd.api.types.is_bool_dtype(Xc_frame[col])
+                    or Xc_frame[col].nunique(dropna=True) <= 10)
+            ]
+            high_cardinality = [
+                col for col in categorical_controls
+                if Xc_frame[col].nunique(dropna=True) > 50
+            ]
+            if high_cardinality:
+                return jsonify({
+                    'error': 'Causal inference cannot safely one-hot encode high-cardinality control columns. Exclude or group these columns: ' + ', '.join(high_cardinality[:10])
+                }), 400
+            for col in categorical_controls:
+                Xc_frame[col] = Xc_frame[col].where(Xc_frame[col].notna(), '__MISSING__').astype(str)
+            Xc_frame = pd.get_dummies(
+                Xc_frame, columns=categorical_controls, drop_first=True, dtype=float
+            )
+            Xc_frame = Xc_frame.apply(pd.to_numeric, errors='coerce')
+            Xc = Xc_frame.fillna(Xc_frame.median(numeric_only=True)).fillna(0).values
 
             # IPW estimation (independent of regression)
             try:
