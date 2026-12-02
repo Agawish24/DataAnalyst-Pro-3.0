@@ -2066,12 +2066,10 @@ def benchmark():
         if task_type == 'classification':
             y_enc = LabelEncoder().fit_transform(y.astype(str))
             class_counts = pd.Series(y_enc).value_counts()
-            min_class_count = class_counts.min()
-            cv_n = max(2, min(3, len(df) // 50))
-            if min_class_count < cv_n:
-                cv_n = max(2, min_class_count)
-                if cv_n < 2:
-                    return jsonify({'error': 'Too few samples per class for cross-validation'}), 400
+            min_class_count = int(class_counts.min())
+            if min_class_count < 2:
+                return jsonify({'error': 'Benchmark cross-validation requires at least two samples per class'}), 400
+            cv_n = min(3, max(2, len(df) // 50), min_class_count)
             scoring = 'accuracy'
             base_models = {
                 'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42),
