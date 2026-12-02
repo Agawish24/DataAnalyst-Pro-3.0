@@ -204,8 +204,11 @@ def clustering():
 @app.route('/analytics/classification', methods=['POST'])
 def classification():
     try:
-        body = request.get_json()
+        body = request.get_json() or {}
         df = df_from_rows(body.get('data', []))
+        ok, err = validate_df(df, min_rows=10, context='classification')
+        if not ok:
+            return jsonify({'error': err}), 400
         target = body.get('target')
         features = body.get('features', [])
         model_type = body.get('model', 'random_forest')
@@ -221,13 +224,30 @@ def classification():
             if not features:
                 return jsonify({'error': 'No valid feature columns after excluding target'}), 400
 
-        df_clean = df[features + [target]].dropna()
+        non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric_features:
+            return jsonify({'error': 'Classification features must be numeric for this endpoint: ' + ', '.join(non_numeric_features[:10])}), 400
+
+        df_clean = df[features + [target]].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 10:
+            return jsonify({'error': 'Need at least 10 complete rows for classification'}), 400
         le = LabelEncoder()
         y = le.fit_transform(df_clean[target].astype(str))
         X = df_clean[features]
 
-        # Stratified split to preserve class distribution in train/test
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y if len(set(y)) > 1 else None)
+        class_values, class_counts = np.unique(y, return_counts=True)
+        if len(class_values) < 2:
+            return jsonify({'error': 'Classification requires at least two target classes'}), 400
+        if class_counts.min() < 2:
+            return jsonify({'error': 'Each target class needs at least two samples for a stratified train/test split'}), 400
+        test_count = max(len(class_values), int(np.ceil(len(y) * 0.2)))
+        if test_count >= len(y) or len(y) - test_count < len(class_values):
+            return jsonify({'error': 'Not enough rows to represent every class in both train and test partitions'}), 400
+
+        # Stratified split requires enough examples of every class in both partitions.
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=test_count, random_state=42, stratify=y
+        )
         scaler = StandardScaler()
         X_train_s = scaler.fit_transform(X_train)
         X_test_s = scaler.transform(X_test)
