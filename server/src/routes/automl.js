@@ -165,6 +165,9 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     res.json({ ...mlData, runId: saved.rows[0].id, narrative, governance });
   } catch (err) {
     if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
+    if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') return res.status(504).json({ error: 'Python ML service timed out. Try fewer rows or columns, then retry.' });
+    if (err.response?.status === 413) return res.status(413).json({ error: 'The selected dataset is too large for the Python service request limit. Reduce the selected rows or columns and retry.' });
+    if (err.response?.status === 422) return res.status(422).json(err.response.data);
     if (err.code === '42P01' || err.message?.includes('does not exist')) return res.status(404).json({ error: 'Dataset data table not found — run the seed script or select a different dataset.' });
     res.status(500).json({ error: err.response?.data?.error || err.message });
   }
@@ -235,6 +238,9 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     res.json({ ...mlData, narrative, governance, cross_dataset: true, dataset_label: datasetLabel });
   } catch (err) {
     if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
+    if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') return res.status(504).json({ error: 'Python ML service timed out. Try fewer rows or columns, then retry.' });
+    if (err.response?.status === 413) return res.status(413).json({ error: 'The selected datasets are too large for the Python service request limit. Reduce the selected rows or columns and retry.' });
+    if (err.response?.status === 422) return res.status(422).json(err.response.data);
     res.status(500).json({ error: err.response?.data?.error || err.message });
   }
 });
