@@ -344,6 +344,23 @@ async function ensureMissingTables() {
       last_validated_at TIMESTAMP, last_score INTEGER,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     )`);
+    // Compatibility migration: Google Sheets imports write datasets.column_count.
+    // Backfill existing rows from their stored schema without overwriting known values.
+    await pool.query(`
+      DO $
+      BEGIN
+        IF to_regclass('public.datasets') IS NOT NULL THEN
+          ALTER TABLE public.datasets ADD COLUMN IF NOT EXISTS column_count INTEGER;
+          UPDATE public.datasets
+          SET column_count = CASE
+            WHEN jsonb_typeof(schema) = 'array' THEN jsonb_array_length(schema)
+            ELSE 0
+          END
+          WHERE column_count IS NULL;
+          ALTER TABLE public.datasets ALTER COLUMN column_count SET DEFAULT 0;
+        END IF;
+      END $;
+    `);
     console.log('[startup] Core tables verified/created');
   } catch (e) {
     console.warn('[startup] Table creation warning:', e.message);
