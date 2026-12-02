@@ -355,13 +355,14 @@ def forecast():
             df_sorted = df.copy()
             df_sorted['_date_parsed'] = pd.to_datetime(df_sorted[date_col], errors='coerce')
             df_sorted['_val_parsed'] = pd.to_numeric(df_sorted[value_col], errors='coerce')
-            # Drop rows where EITHER date or value is missing — keep them paired
+            # Treat infinities as invalid observations and keep date/value pairs aligned.
+            df_sorted['_val_parsed'] = df_sorted['_val_parsed'].replace([np.inf, -np.inf], np.nan)
             df_sorted = df_sorted.dropna(subset=['_date_parsed', '_val_parsed'])
             df_sorted = df_sorted.sort_values('_date_parsed')
             series = df_sorted['_val_parsed'].reset_index(drop=True)
             date_index = df_sorted['_date_parsed'].reset_index(drop=True)
         else:
-            series = pd.to_numeric(df[value_col], errors='coerce').dropna()
+            series = pd.to_numeric(df[value_col], errors='coerce').replace([np.inf, -np.inf], np.nan).dropna()
             date_index = None
         if len(series) < 4:
             return jsonify({'error': 'Need at least 4 data points for forecasting'}), 400
