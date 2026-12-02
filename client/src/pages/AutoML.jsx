@@ -499,6 +499,9 @@ export default function AutoML() {
                       ['Target', result.governance.target_col],
                       ['Task Type', result.governance.task_type],
                       ['Training Rows', result.governance.sample_size?.toLocaleString()],
+                      ['Source Rows', result.governance.source_rows_total?.toLocaleString()],
+                      ['Rows Loaded', result.governance.rows_loaded_for_training?.toLocaleString()],
+                      ['Sampling', result.governance.sampling],
                       ['Models Compared', result.governance.models_compared],
                     ].map(([k, v]) => (
                       <div key={k} style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 8, padding: '9px 11px' }}>
@@ -524,6 +527,9 @@ export default function AutoML() {
                       {[
                         ['Merge Strategy', result.governance.merge_strategy],
                         ['Merged Rows', result.governance.merged_rows?.toLocaleString()],
+                        ['Source Rows / Dataset', result.governance.source_rows_total?.map(n => Number(n).toLocaleString()).join(' / ')],
+                        ['Rows Loaded / Dataset', result.governance.rows_loaded_per_source?.map(n => Number(n).toLocaleString()).join(' / ')],
+                        ['Sampling', result.governance.sampling],
                         ['Target', result.governance.target_col],
                         ['Models Compared', result.governance.models_compared],
                       ].map(([k, v]) => (
