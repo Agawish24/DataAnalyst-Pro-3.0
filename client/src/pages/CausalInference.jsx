@@ -10,13 +10,19 @@ export default function CausalInference() {
   const { datasets, activeDataset, selectDataset, fetchDatasets } = useData();
   const [treatment, setTreatment] = useState('');
   const [outcome, setOutcome] = useState('');
+  const [selectedControls, setSelectedControls] = useState(null);
 
   useEffect(() => { fetchDatasets(); }, []);
+  useEffect(() => { setSelectedControls(null); }, [activeDataset?.id]);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
 
   const schema = Array.isArray(activeDataset?.schema) ? activeDataset.schema : [];
   const cols = schema.map(c => c.name);
+  const availableControls = cols.filter(c => c !== treatment && c !== outcome);
+  const controlCols = selectedControls === null
+    ? availableControls
+    : availableControls.filter(c => selectedControls.includes(c));
 
   const run = async () => {
     if (!activeDataset) return toast.error('Select a dataset first');
@@ -25,7 +31,6 @@ export default function CausalInference() {
     if (treatment === outcome) return toast.error('Treatment and outcome must differ');
     setLoading(true);
     try {
-      const controlCols = cols.filter(c => c !== treatment && c !== outcome);
       const r = await api.post(`/causal/${activeDataset.id}/run`,
         { treatment_col: treatment, outcome_col: outcome, control_cols: controlCols },
         { timeout: 150000 });
@@ -87,6 +92,34 @@ export default function CausalInference() {
             style={{ padding: '9px 20px', background: loading ? '#374151' : 'linear-gradient(135deg,#f59e0b,#8b5cf6)', border: 'none', borderRadius: 8, color: '#fff', fontWeight: 600, fontSize: 13, cursor: loading ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap' }}>
             {loading ? 'Estimating…' : 'Estimate ATE'}
           </button>
+        </div>
+        <div style={{ gridColumn: '1 / -1', marginTop: 14 }}>
+          <label style={{ display: 'block', color: '#9ca3af', fontSize: 12, marginBottom: 8 }}>
+            Control Variables ({controlCols.length} selected)
+          </label>
+          <p style={{ color: '#6b7280', fontSize: 11, margin: '0 0 8px' }}>
+            Uncheck identifiers or high-cardinality columns that should not be used as controls. Leave all unchecked for an unadjusted estimate.
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, maxHeight: 120, overflowY: 'auto' }}>
+            {availableControls.map(col => {
+              const checked = controlCols.includes(col);
+              return (
+                <label key={col} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 8px', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, color: checked ? '#d1d5db' : '#6b7280', fontSize: 11, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={e => {
+                      const current = selectedControls === null ? availableControls : selectedControls;
+                      setSelectedControls(e.target.checked
+                        ? [...current, col]
+                        : current.filter(value => value !== col));
+                    }}
+                  />
+                  {col}
+                </label>
+              );
+            })}
+          </div>
         </div>
       </div>
 
