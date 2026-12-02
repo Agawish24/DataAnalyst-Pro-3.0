@@ -1,7 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
-const { pyPost, PYTHON_SERVICE } = require('../utils/pythonClient');
+const { pyPost, PYTHON_SERVICE, respondPythonError } = require('../utils/pythonClient');
 
 const router = express.Router();
 
@@ -40,8 +40,7 @@ router.post('/:datasetId/regression', authenticate, async (req, res) => {
     const response = await pyPost('/analytics/regression', payload, { timeout: 30000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -59,8 +58,7 @@ router.post('/:datasetId/clustering', authenticate, async (req, res) => {
     const response = await pyPost('/analytics/clustering', { data: rows, ...req.body }, { timeout: 30000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -80,8 +78,7 @@ router.post('/:datasetId/classification', authenticate, async (req, res) => {
     const response = await pyPost('/analytics/classification', payload, { timeout: 30000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -101,8 +98,7 @@ router.post('/:datasetId/forecast', authenticate, async (req, res) => {
     const response = await pyPost('/analytics/forecast', payload, { timeout: 60000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -120,8 +116,7 @@ router.get('/:datasetId/outliers', authenticate, async (req, res) => {
     const response = await pyPost('/analytics/outliers', { data: rows, ...req.query }, { timeout: 15000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -141,8 +136,7 @@ router.post('/:datasetId/prescriptive', authenticate, async (req, res) => {
     const response = await pyPost('/prescriptive', payload, { timeout: 60000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -162,8 +156,7 @@ router.post('/:datasetId/prophet', authenticate, async (req, res) => {
     const response = await pyPost('/prophet-forecast', payload, { timeout: 120000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
@@ -183,8 +176,7 @@ router.post('/:datasetId/root-cause', authenticate, async (req, res) => {
     const response = await pyPost('/root-cause', payload, { timeout: 30000 });
     res.json(response.data);
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return pythonUnavailable(res, 'unreachable');
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
