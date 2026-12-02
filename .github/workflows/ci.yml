@@ -49,8 +49,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Compile embedded Python service
-        run: python -m compileall -q python-service
+      - name: Compile embedded Python service and install dependencies
+        run: |
+          python -m compileall -q python-service
           pip install -r python-service/requirements.txt
           python -c "import sys; sys.path.insert(0, 'python-service'); import app; import prophet, xgboost; print('Embedded ML imports OK')"
       - name: Smoke-test XGBoost CPU training
