@@ -63,7 +63,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
     const runRes = await pool.query('INSERT INTO pipeline_runs (pipeline_id, status) VALUES ($1,$2) RETURNING id', [p.id, 'running']);
     const runId = runRes.rows[0].id;
 
-    let rowsProcessed = 0, error = null, errorStatus = 500, result = {};
+    let rowsProcessed = 0, error = null, errorStatus = 500, result = {}, rollbackSnapshotCreated = false;
     const snapshots = {}; // dataset_id → rows before transform (for rollback)
 
     try {
@@ -133,6 +133,18 @@ router.post('/:id/run', authenticate, async (req, res) => {
           const txClient = await pool.connect();
           try {
             await txClient.query('BEGIN');
+            const snapshotTable = 'pipeline_snapshot_' + p.id + '_' + runId;
+            const snapshotTableSql = quotePgIdentifier(snapshotTable);
+            await txClient.query('CREATE TABLE ' + snapshotTableSql + ' AS TABLE ' + destinationTable);
+            const versionResult = await txClient.query(
+              'SELECT COALESCE(MAX(version_number), 0) + 1 AS next_version FROM dataset_versions WHERE dataset_id=$1',
+              [dstDatasetId]
+            );
+            const oldCount = await txClient.query('SELECT COUNT(*) AS count FROM ' + snapshotTableSql);
+            await txClient.query(
+              'INSERT INTO dataset_versions (dataset_id, version_number, snapshot_table, change_summary, row_count, created_by) VALUES ($1,$2,$3,$4,$5,$6)',
+              [dstDatasetId, versionResult.rows[0].next_version, snapshotTable, 'Pipeline run ' + runId + ' pre-write snapshot', Number(oldCount.rows[0].count), req.user.id]
+            );
             await txClient.query(`TRUNCATE TABLE ${destinationTable}`);
             const batchSize = 500;
             for (let i = 0; i < rows.length; i += batchSize) {
@@ -143,6 +155,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
             }
             await txClient.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, dstDatasetId]);
             await txClient.query('COMMIT');
+            rollbackSnapshotCreated = true;
           } catch (txErr) {
             await txClient.query('ROLLBACK');
             throw txErr;
@@ -161,7 +174,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
       [error ? 'failed' : 'success', rowsProcessed, error, runId]
     );
     if (error) return res.status(errorStatus).json({ run_id: runId, status: 'failed', rowsProcessed, error });
-    res.json({ run_id: runId, status: 'success', rowsProcessed, result, error: null, can_rollback: Object.keys(snapshots).length > 0 });
+    res.json({ run_id: runId, status: 'success', rowsProcessed, result, error: null, can_rollback: rollbackSnapshotCreated });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -183,20 +196,43 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
     );
     if (!lastRun.rows.length) return res.status(400).json({ error: 'No successful run to roll back' });
 
-    // If source and destination are the same, we can try to restore from dataset_versions snapshot
-    if (src.dataset_id && dst.dataset_id) {
-      const ver = await pool.query(
-        `SELECT * FROM dataset_versions WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1`,
-        [dst.dataset_id]
+    // Restore only the snapshot created immediately before this pipeline run.
+    if (dst.dataset_id) {
+      const dstDatasetId = Number(dst.dataset_id);
+      if (!Number.isSafeInteger(dstDatasetId) || dstDatasetId <= 0) return res.status(400).json({ error: 'Invalid destination dataset ID' });
+      const access = await pool.query(
+        "SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')",
+        [dstDatasetId, req.user.id, req.user.role]
       );
-      if (ver.rows.length && ver.rows[0].snapshot_table) {
+      if (!access.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
+
+      const snapshotName = 'pipeline_snapshot_' + p.id + '_' + lastRun.rows[0].id;
+      const ver = await pool.query(
+        'SELECT snapshot_table FROM dataset_versions WHERE dataset_id=$1 AND snapshot_table=$2',
+        [dstDatasetId, snapshotName]
+      );
+      if (ver.rows.length) {
         const snap = ver.rows[0].snapshot_table;
-        const snapExists = await pool.query(`SELECT to_regclass($1)`, [snap]);
-        if (snapExists.rows[0].to_regclass) {
-          await pool.query(`TRUNCATE data_${dst.dataset_id}`);
-          await pool.query(`INSERT INTO data_${dst.dataset_id} SELECT * FROM ${snap}`);
-          const cnt = await pool.query(`SELECT COUNT(*) FROM data_${dst.dataset_id}`);
-          return res.json({ message: `Rolled back dataset ${dst.dataset_id} to snapshot ${snap}`, rows: parseInt(cnt.rows[0].count) });
+        const snapExists = await pool.query('SELECT to_regclass($1) AS table_name', [snap]);
+        if (snapExists.rows[0].table_name) {
+          const txClient = await pool.connect();
+          const destinationTable = quotePgIdentifier('data_' + dstDatasetId);
+          const snapshotTableSql = quotePgIdentifier(snap);
+          try {
+            await txClient.query('BEGIN');
+            await txClient.query('TRUNCATE TABLE ' + destinationTable);
+            await txClient.query('INSERT INTO ' + destinationTable + ' SELECT * FROM ' + snapshotTableSql);
+            const cnt = await txClient.query('SELECT COUNT(*) FROM ' + destinationTable);
+            await txClient.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [Number(cnt.rows[0].count), dstDatasetId]);
+            await txClient.query('UPDATE pipeline_runs SET status=\'rolled_back\' WHERE id=$1', [lastRun.rows[0].id]);
+            await txClient.query('COMMIT');
+            return res.json({ message: 'Pipeline destination restored from its pre-run snapshot', rows: Number(cnt.rows[0].count) });
+          } catch (txErr) {
+            await txClient.query('ROLLBACK').catch(() => {});
+            throw txErr;
+          } finally {
+            txClient.release();
+          }
         }
       }
     }
