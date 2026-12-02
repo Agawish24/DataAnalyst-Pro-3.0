@@ -93,15 +93,15 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const datasetId = Number(req.params.datasetId);
     if (!Number.isSafeInteger(datasetId) || datasetId < 1) return res.status(400).json({ error: 'Invalid dataset ID' });
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, name FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
-    const [dataResult, metaResult] = await Promise.all([
-      pool.query(`SELECT * FROM data_${datasetId} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 3000`, [datasetId]),
-      pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
-    ]);
+    const dataResult = await pool.query(
+      `SELECT * FROM data_${datasetId} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 3000`,
+      [datasetId]
+    );
 
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     const datasetName = ds.rows[0]?.name || `Dataset ${req.params.datasetId}`;
