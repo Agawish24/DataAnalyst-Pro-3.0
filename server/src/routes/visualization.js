@@ -61,7 +61,7 @@ router.post('/aggregate', authenticate, async (req, res) => {
     if (!datasetId || !xKey) return res.status(400).json({ error: 'datasetId and xKey required' });
 
     const ds = await pool.query(
-      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, name, row_count, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -101,13 +101,15 @@ router.post('/drilldown', authenticate, async (req, res) => {
     if (!datasetId || !drillKey) return res.status(400).json({ error: 'datasetId and drillKey required' });
 
     const ds = await pool.query(
-      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, name, row_count, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const schema = ds.rows[0].schema || [];
 
     if (!validateColumn(drillKey, schema)) return res.status(400).json({ error: `Invalid drillKey: ${drillKey}` });
+    if (xKey && xValue !== undefined && !validateColumn(xKey, schema)) return res.status(400).json({ error: `Invalid xKey: ${xKey}` });
+    if (yKey && !validateColumn(yKey, schema)) return res.status(400).json({ error: `Invalid yKey: ${yKey}` });
 
     // Combine existing filters + the drill-through filter
     const allFilters = [...filters, ...(xKey && xValue !== undefined ? [{ column: xKey, operator: '=', value: xValue }] : [])];
@@ -127,7 +129,7 @@ router.post('/scatter', authenticate, async (req, res) => {
     if (!datasetId || !xKey || !yKey) return res.status(400).json({ error: 'datasetId, xKey, yKey required' });
 
     const ds = await pool.query(
-      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, name, row_count, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -139,7 +141,10 @@ router.post('/scatter', authenticate, async (req, res) => {
     const rowCount = ds.rows[0].row_count || 0;
     // Use tablesample for very large datasets
     const sample = rowCount > 100000 ? `TABLESAMPLE SYSTEM(${Math.min(100, Math.ceil(limit / rowCount * 100 + 5))})` : '';
-    const sql = `SELECT "${xKey}"::numeric AS x, "${yKey}"::numeric AS y FROM "data_${datasetId}" ${sample} ${clause} WHERE "${xKey}" IS NOT NULL AND "${yKey}" IS NOT NULL LIMIT $${params.length + 1}`;
+    const filterParts = clause ? [clause.replace(/^WHERE\s+/i, '')] : [];
+    filterParts.push(`"${xKey}" IS NOT NULL`, `"${yKey}" IS NOT NULL`);
+    const whereSql = `WHERE ${filterParts.join(' AND ')}`;
+    const sql = `SELECT "${xKey}"::numeric AS x, "${yKey}"::numeric AS y FROM "data_${datasetId}" ${sample} ${whereSql} LIMIT ${params.length + 1}`;
 
     const result = await pool.query(sql, [...params, parseInt(limit)]);
     res.json({ rows: result.rows.filter(r => r.x !== null && r.y !== null), datasetName: ds.rows[0].name, sampled: rowCount > 100000 });
@@ -153,7 +158,7 @@ router.get('/distinct/:datasetId/:col', authenticate, async (req, res) => {
   try {
     const { datasetId, col } = req.params;
     const ds = await pool.query(
-      `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, name, row_count, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
@@ -192,7 +197,14 @@ router.post('/charts', authenticate, async (req, res) => {
     const { name, datasetId, config, filters = [], lineageSnapshot = {} } = req.body;
     if (!name) return res.status(400).json({ error: 'Name required' });
 
-    const ds = datasetId ? await pool.query('SELECT name FROM datasets WHERE id=$1', [datasetId]) : { rows: [] };
+    let ds = { rows: [] };
+    if (datasetId) {
+      ds = await pool.query(
+        `SELECT name FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+        [datasetId, req.user.id, req.user.role]
+      );
+      if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
+    }
     const r = await pool.query(
       `INSERT INTO saved_charts (name, dataset_id, dataset_name, config, filters, user_id, lineage_snapshot)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
@@ -218,7 +230,10 @@ router.delete('/charts/:id', authenticate, async (req, res) => {
 router.get('/governance/:datasetId', authenticate, async (req, res) => {
   try {
     const dsId = req.params.datasetId;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [dsId]);
+    const ds = await pool.query(
+      `SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [dsId, req.user.id, req.user.role]
+    );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
 
     const schema = ds.rows[0].schema || [];
@@ -300,7 +315,10 @@ router.get('/powerbi/:datasetId', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/embed/:chartId', authenticate, async (req, res) => {
   try {
-    const chart = await pool.query('SELECT * FROM saved_charts WHERE id=$1', [req.params.chartId]);
+    const chart = await pool.query(
+      `SELECT * FROM saved_charts WHERE id=$1 AND (user_id=$2 OR $3='admin')`,
+      [req.params.chartId, req.user.id, req.user.role]
+    );
     if (!chart.rows.length) return res.status(404).json({ error: 'Chart not found' });
     const c = chart.rows[0];
     const host = process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : 'http://localhost:5000';
