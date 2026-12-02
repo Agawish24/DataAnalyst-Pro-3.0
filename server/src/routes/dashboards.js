@@ -8,8 +8,8 @@ router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT d.*, u.name as creator_name FROM dashboards d LEFT JOIN users u ON d.created_by=u.id
-       WHERE d.created_by=$1 OR d.is_public=true ORDER BY d.updated_at DESC`,
-      [req.user.id]
+       WHERE d.created_by=$1 OR d.is_public=true OR $2='admin' ORDER BY d.updated_at DESC`,
+      [req.user.id, req.user.role]
     );
     res.json(result.rows);
   } catch (err) {
