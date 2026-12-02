@@ -202,7 +202,12 @@ const standardizeCategories = (rows, column, caseMode = 'title', mapping = {}) =
     else if (Object.prototype.hasOwnProperty.call(mapping, s.toLowerCase())) { s = mapping[s.toLowerCase()]; }
     if (caseMode === 'lower') s = s.toLowerCase();
     else if (caseMode === 'upper') s = s.toUpperCase();
-    else if (caseMode === 'title') s = s.replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+    else if (caseMode === 'title') {
+      s = s.toLowerCase().replace(
+        /(^|[\s\p{P}\p{N}_])(\p{L})([\p{L}\p{M}\p{N}'’-]*)/gu,
+        (_, prefix, first, rest) => prefix + first.toUpperCase() + rest
+      );
+    }
     return { ...row, [column]: s };
   });
 };
