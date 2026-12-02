@@ -129,40 +129,16 @@ router.delete('/sources/:id', authenticate, async (req, res) => {
 // EventSource cannot attach custom Authorization headers, so accept the token
 // as a query parameter and validate it directly here.
 router.get('/feed', async (req, res, next) => {
-  const token = req.query.token;
-  if (token && token.startsWith('das_')) {
-    // API key authentication via query parameter
-    try {
-      const crypto = require('crypto');
-      const pool = require('../db/pool');
-      const incomingHash = crypto.createHash('sha256').update(token).digest('hex');
-      const result = await pool.query(
-        `SELECT ak.*, u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role
-         FROM api_keys ak JOIN users u ON ak.user_id=u.id
-         WHERE ak.is_active=true`
-      );
-      let matchedRow = null;
-      for (const row of result.rows) {
-        if (crypto.timingSafeEqual(Buffer.from(incomingHash, 'hex'), Buffer.from(row.key_hash, 'hex'))) {
-          matchedRow = row;
-          break;
-        }
-      }
-      if (!matchedRow) {
-        return res.status(401).json({ error: 'Invalid or expired API key' });
-      }
-      req.user = {
-        id: matchedRow.user_id,
-        name: matchedRow.user_name,
-        email: matchedRow.user_email,
-        role: matchedRow.user_role || 'analyst',
-      };
-      return next();
-    } catch (err) {
-      return res.status(401).json({ error: 'Authentication failed' });
-    }
+  // EventSource cannot set custom headers, so support its query-token convention
+  // while delegating all credential validation and API-key scope checks to the
+  // shared authentication middleware.
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  if (token.startsWith('das_')) {
+    req.headers['x-api-key'] = token;
+  } else if (token) {
+    req.headers.authorization = `Bearer ${token}`;
   }
-  // Fall back to standard authenticate middleware for Bearer token auth
+
   const { authenticate } = require('../middleware/auth');
   return authenticate(req, res, next);
 }, (req, res) => {
