@@ -134,9 +134,9 @@ export default function CausalInference() {
                     <div key={cb.covariate} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
                       <span style={{ minWidth: 80, fontSize: 11, color: '#9ca3af' }}>{cb.covariate}</span>
                       <div style={{ flex: 1, background: 'rgba(255,255,255,0.05)', borderRadius: 4, height: 8, overflow: 'hidden' }}>
-                        <div style={{ width: `${Math.min(100, Math.abs(cb.std_diff) * 100)}%`, height: '100%', background: cb.balanced ? '#10b981' : '#f59e0b', borderRadius: 4 }} />
+                        <div style={{ width: `${cb.std_diff == null ? 100 : Math.min(100, Math.abs(cb.std_diff) * 100)}%`, height: '100%', background: cb.balanced ? '#10b981' : '#f59e0b', borderRadius: 4 }} />
                       </div>
-                      <span style={{ fontSize: 10, color: cb.balanced ? '#10b981' : '#f59e0b', minWidth: 40 }}>|{cb.std_diff?.toFixed(2)}|</span>
+                      <span style={{ fontSize: 10, color: cb.balanced ? '#10b981' : '#f59e0b', minWidth: 40 }}>|{cb.std_diff != null ? cb.std_diff.toFixed(2) : 'N/A'}|</span>
                     </div>
                   ))}
                 </div>
