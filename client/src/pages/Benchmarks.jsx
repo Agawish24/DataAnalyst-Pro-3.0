@@ -34,7 +34,8 @@ export default function Benchmarks() {
     try {
       const featureCols = cols.filter(c => c !== target);
       const r = await api.post(`/benchmarks/${activeDataset.id}/run`,
-        { target_col: target, feature_cols: featureCols, task_type: taskType });
+        { target_col: target, feature_cols: featureCols, task_type: taskType },
+        { timeout: 210000 });
       setResult(r.data);
       setHistory(h => [r.data, ...h].slice(0, 20));
       toast.success(`Benchmark complete — best: ${r.data.best_model}`);
