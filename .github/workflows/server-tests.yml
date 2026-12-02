@@ -55,7 +55,7 @@ jobs:
       - name: Run client API tests
         run: npm test
       - name: Lint changed authentication and data context modules
-        run: npx eslint src/api/client.js src/context/AuthContext.jsx src/context/DataContext.jsx src/App.jsx
+        run: npx eslint src/api/client.js src/context/AuthContext.jsx src/context/DataContext.jsx src/App.jsx src/pages/Annotations.jsx
       - name: Run full client ESLint
         run: npm run lint
       - name: Build client
