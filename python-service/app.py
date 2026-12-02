@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
 import hmac
+import re
 import pandas as pd
 import numpy as np
 from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge, Lasso
