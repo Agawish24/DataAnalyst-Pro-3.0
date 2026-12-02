@@ -19,6 +19,7 @@ const groqChat = (messages) => new Promise((resolve, reject) => {
     res.on('end', () => { try { resolve(JSON.parse(d)); } catch { reject(new Error('parse')); } });
   });
   req.on('error', reject);
+  req.setTimeout(20000, () => req.destroy(new Error('Groq request timed out after 20 seconds')));
   req.write(body); req.end();
 });
 
