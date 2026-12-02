@@ -468,7 +468,9 @@ export default function BusinessQuestions() {
               </div>
               <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
                 {[
-                  ['Rows', result.dataOverview?.rows?.toLocaleString()],
+                  ['Analyzed Rows', result.dataOverview?.rows?.toLocaleString()],
+                  ['Source Rows', result.dataOverview?.sourceRowsTotal?.toLocaleString()],
+                  ['Anomaly Sample', result.dataOverview?.anomalyRowsAnalyzed?.toLocaleString()],
                   ['Numeric Cols', result.dataOverview?.numericColumns],
                   ['Findings', result.findings?.length],
                   ['Anomalies', anomalySummary?.anomalies_found ?? '—'],
