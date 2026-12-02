@@ -46,7 +46,7 @@ export default function SyntheticData() {
             ...c,
             params: { ...c.params, categories: typeof c.params?.categories === 'string' ? c.params.categories.split(',').map(s => s.trim()).filter(Boolean) : c.params?.categories }
           })), n_rows: nRows, seed };
-      const r = await api.post('/synthetic/generate', payload);
+      const r = await api.post('/synthetic/generate', payload, { timeout: 75000 });
       setResult(r.data);
       if (!saveName) setSaveName(`Synthetic-${selectedTemplate || 'Custom'}-${nRows}`);
       toast.success(`Generated ${r.data.n_rows} rows`);
