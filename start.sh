@@ -21,7 +21,7 @@ echo "[start.sh] Root dir: $ROOT_DIR"
 # Use PYTHON_PORT=8000 explicitly so Python doesn't grab Railway's PORT=8080.
 echo "[start.sh] Starting Python analytics service on localhost:8000..."
 cd "$ROOT_DIR/python-service"
-PYTHON_PORT=8000 gunicorn app:app --bind 127.0.0.1:8000 --workers 1 --worker-class gthread --threads 2 --timeout 240 --graceful-timeout 30 --access-logfile - --error-logfile - &
+PYTHON_PORT=8000 gunicorn app:app --bind 0.0.0.0:8000 --workers 1 --worker-class gthread --threads 2 --timeout 240 --graceful-timeout 30 --access-logfile - --error-logfile - &
 PYTHON_PID=$!
 echo "[start.sh] Python PID: $PYTHON_PID"
 
