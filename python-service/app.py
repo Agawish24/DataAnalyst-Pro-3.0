@@ -1354,7 +1354,8 @@ def explain():
 
         X = df[feature_cols].copy()
         y = df[target_col].copy()
-        for col in X.select_dtypes(include='object').columns:
+        categorical_cols = list(X.select_dtypes(include=['object', 'category', 'bool']).columns)
+        for col in categorical_cols:
             X[col] = LabelEncoder().fit_transform(X[col].astype(str))
         X = X.fillna(X.mean(numeric_only=True)).fillna(0)
 
@@ -1406,17 +1407,22 @@ def explain():
             for col, m, s in zip(feature_cols, perm.importances_mean, perm.importances_std)
         ], key=lambda x: x['importance'], reverse=True)
 
-        # Local explanations for first 5 rows (counterfactual mean-substitution perturbation)
-        # NOTE: Contributions may not sum exactly to the prediction — this is NOT SHAP
+        # Local explanations use the mean for numeric features and the mode
+        # for encoded categorical features, avoiding invalid fractional category codes.
+        # NOTE: Contributions may not sum exactly to the prediction — this is NOT SHAP.
         local_explanations = []
-        X_means = X.mean()
+        X_baselines = {}
+        for col in feature_cols:
+            mode_values = X[col].mode()
+            X_baselines[col] = mode_values.iloc[0] if col in categorical_cols and not mode_values.empty else float(X[col].mean())
+
         for i in range(min(5, len(X))):
             row_x = X.iloc[[i]]
             pred = float(model.predict(row_x)[0])
             contribs = []
             for col in feature_cols:
                 perturbed = row_x.copy()
-                perturbed[col] = float(X_means[col])
+                perturbed[col] = X_baselines[col]
                 delta = pred - float(model.predict(perturbed)[0])
                 contribs.append({'feature': col, 'value': float(row_x[col].iloc[0]), 'contribution': round(delta, 4)})
             contribs.sort(key=lambda x: abs(x['contribution']), reverse=True)
@@ -1427,8 +1433,9 @@ def explain():
                 'contributions': contribs[:8],
             })
 
-        # Partial dependence for top 3 features
-        top3 = [g['feature'] for g in global_importance[:3]]
+        # Partial dependence is meaningful for numeric features only; varying
+        # encoded category IDs between integers would create nonexistent categories.
+        top3 = [g['feature'] for g in global_importance if g['feature'] not in categorical_cols][:3]
         partial_dependence = {}
         for feat in top3:
             feat_min, feat_max = float(X[feat].min()), float(X[feat].max())
@@ -1452,7 +1459,8 @@ def explain():
             'methodology_notes': [
                 'Global importance: Random Forest impurity (MDI) — can be biased toward high-cardinality features',
                 'Permutation importance: computed on held-out validation split (no data leakage) for datasets >50 rows; for smaller datasets, computed on training data (less reliable)',
-                'Local explanations: mean-substitution perturbation — contributions may not sum exactly to prediction',
+                'Local explanations: numeric mean-substitution and categorical mode-substitution perturbations — contributions may not sum exactly to prediction',
+                'Partial dependence: generated only for numeric features; categorical encoded values are excluded',
                 'This is NOT SHAP. Values are approximations for directional insight only.',
             ],
             'task_type': task_type,
