@@ -12,7 +12,7 @@ const pythonUnavailable = (res, reason = 'not configured') => {
   return res.status(503).json({ error: 'Python ML service unavailable' });
 };
 
-const getDatasetRows = async (datasetId, limit = 5000, strategy = 'representative') => {
+const getDatasetRows = async (datasetId, limit = 5000, strategy = 'representative', includeSourceIndices = false) => {
   const parsedDatasetId = Number(datasetId);
   if (!Number.isSafeInteger(parsedDatasetId) || parsedDatasetId <= 0) throw new Error('Invalid dataset ID');
   const parsedLimit = Number.parseInt(limit, 10);
@@ -39,10 +39,13 @@ const getDatasetRows = async (datasetId, limit = 5000, strategy = 'representativ
          LIMIT $2`,
         [parsedDatasetId, safeLimit]
       );
-  return data.rows.map(r => {
+  const rows = data.rows.map(r => {
     const { row_index, __internal_sample_rank, __internal_sample_total, ...rest } = r;
     return rest;
   });
+  return includeSourceIndices
+    ? { rows, sourceRowIndices: data.rows.map(row => Number(row.row_index)) }
+    : rows;
 };
 
 const requirePython = (res) => {
@@ -140,9 +143,20 @@ router.get('/:datasetId/outliers', authenticate, async (req, res) => {
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    const rows = await getDatasetRows(datasetId);
-    const response = await pyPost('/analytics/outliers', { ...req.query, data: rows }, { timeout: 25000 });
-    res.json(response.data);
+    const sample = await getDatasetRows(datasetId, 5000, 'representative', true);
+    const response = await pyPost('/analytics/outliers', { ...req.query, data: sample.rows }, { timeout: 25000 });
+    const sourceIndex = index => sample.sourceRowIndices[Number(index)] ?? null;
+    const mappedOutlierIndices = (response.data.outlier_indices || []).map(sourceIndex);
+    const mappedSample = (response.data.sample || []).map((row, index) => ({
+      ...row,
+      source_row_index: sourceIndex(response.data.sample_indices?.[index] ?? index),
+    }));
+    res.json({
+      ...response.data,
+      outlier_indices: mappedOutlierIndices,
+      sample: mappedSample,
+      sample_strategy: 'deterministic representative sample across the full dataset',
+    });
   } catch (err) {
     return respondPythonError(res, err);
   }
@@ -211,7 +225,7 @@ router.post('/:datasetId/root-cause', authenticate, async (req, res) => {
 router.get('/:datasetId/summary', authenticate, async (req, res) => {
   try {
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, row_count FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [req.params.datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
@@ -220,21 +234,21 @@ router.get('/:datasetId/summary', authenticate, async (req, res) => {
     const { getDataQuality } = require('../helpers/dataClean');
     const summary = computeFullSummary(rows);
     const quality = getDataQuality(rows);
-    res.json({ summary, quality, rowCount: rows.length });
+    res.json({ summary, quality, rowCount: Number(ds.rows[0].row_count) || rows.length, sampledRowCount: rows.length, sampleStrategy: 'deterministic representative sample across the full dataset' });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 router.get('/:datasetId/correlation', authenticate, async (req, res) => {
   try {
     const ds = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      `SELECT id, row_count FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [req.params.datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const rows = await getDatasetRows(req.params.datasetId, 5000);
     const { computeCorrelationMatrix } = require('../helpers/statsHelper');
     const correlation = computeCorrelationMatrix(rows);
-    res.json({ correlation, rowCount: rows.length });
+    res.json({ correlation, rowCount: Number(ds.rows[0].row_count) || rows.length, sampledRowCount: rows.length, sampleStrategy: 'deterministic representative sample across the full dataset' });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
