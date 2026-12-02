@@ -43,7 +43,9 @@ export default function Benchmarks() {
     } finally { setLoading(false); }
   };
 
-  const fitData = result?.results?.map(r => ({ name: r.model.replace(' Regression', '').replace(' Forest', ' RF'), fit: r.fit_time_s * 1000, predict: r.predict_time_s * 1000, score: r.cv_score * 100 })) || [];
+  const isAccuracyMetric = result?.metric === 'accuracy';
+  const formatCvScore = score => Number.isFinite(score) ? (isAccuracyMetric ? `${(score * 100).toFixed(2)}%` : score.toFixed(3)) : 'N/A';
+  const fitData = result?.results?.map(r => ({ name: r.model.replace(' Regression', '').replace(' Forest', ' RF'), fit: r.fit_time_s * 1000, predict: r.predict_time_s * 1000, score: Number.isFinite(r.cv_score) ? (isAccuracyMetric ? r.cv_score * 100 : r.cv_score) : null })) || [];
 
   return (
     <div style={{ padding: 24, maxWidth: 1200, margin: '0 auto', color: '#f3f4f6' }}>
@@ -111,7 +113,7 @@ export default function Benchmarks() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10, marginBottom: 16 }}>
                 {[
                   { icon: TrendingUp, label: 'Best Model', val: result.best_model?.replace(' Regression', '').replace(' Forest', ' RF'), color: '#10b981' },
-                  { icon: Gauge, label: 'Best CV Score', val: `${((result.results?.[0]?.cv_score || 0) * 100).toFixed(1)}%`, color: '#6366f1' },
+                  { icon: Gauge, label: isAccuracyMetric ? 'Best CV Accuracy' : 'Best CV R²', val: formatCvScore(result.results?.find(r => Number.isFinite(r.cv_score))?.cv_score), color: '#6366f1' },
                   { icon: Clock, label: 'Query Latency', val: `${result.query_latency_ms}ms`, color: '#f59e0b' },
                   { icon: Database, label: 'Rows Tested', val: result.n_rows?.toLocaleString(), color: '#8b5cf6' },
                 ].map(({ icon: Icon, label, val, color }) => (
@@ -131,8 +133,8 @@ export default function Benchmarks() {
                   <ResponsiveContainer width="100%" height={220}>
                     <BarChart data={fitData}>
                       <XAxis dataKey="name" tick={{ fill: '#9ca3af', fontSize: 10 }} />
-                      <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} domain={[0, 100]} tickFormatter={v => `${v}%`} />
-                      <Tooltip formatter={v => [`${v.toFixed(2)}%`, 'CV Score']} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
+                      <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} domain={['auto', 'auto']} tickFormatter={v => isAccuracyMetric ? `${v}%` : Number(v).toFixed(2)} />
+                      <Tooltip formatter={v => [isAccuracyMetric ? `${v.toFixed(2)}%` : Number(v).toFixed(3), isAccuracyMetric ? 'CV Accuracy' : 'CV R²']} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
                       <Bar dataKey="score" radius={[4, 4, 0, 0]}>
                         {fitData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                       </Bar>
@@ -169,8 +171,8 @@ export default function Benchmarks() {
                     {result.results?.map((r, i) => (
                       <tr key={r.model} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)', background: i === 0 ? 'rgba(99,102,241,0.06)' : 'transparent' }}>
                         <td style={{ padding: '8px 12px', color: '#d1d5db', fontWeight: i === 0 ? 700 : 400 }}>{r.model} {i === 0 ? '🏆' : ''}</td>
-                        <td style={{ padding: '8px 12px', color: '#10b981' }}>{(r.cv_score * 100).toFixed(2)}%</td>
-                        <td style={{ padding: '8px 12px', color: '#6b7280' }}>±{(r.cv_std * 100).toFixed(2)}%</td>
+                        <td style={{ padding: '8px 12px', color: '#10b981' }}>{formatCvScore(r.cv_score)}</td>
+                        <td style={{ padding: '8px 12px', color: '#6b7280' }}>±{formatCvScore(r.cv_std)}</td>
                         <td style={{ padding: '8px 12px', color: '#f59e0b' }}>{(r.fit_time_s * 1000).toFixed(0)}ms</td>
                         <td style={{ padding: '8px 12px', color: '#a78bfa' }}>{(r.predict_time_s * 1000).toFixed(1)}ms</td>
                         <td style={{ padding: '8px 12px', color: '#6b7280' }}>{r.rows_per_second?.toLocaleString()}</td>
