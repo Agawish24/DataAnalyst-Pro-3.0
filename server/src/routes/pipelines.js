@@ -6,6 +6,18 @@ const { removeDuplicates, fillMissingValues, dropMissingRows, normalizeColumn, t
 
 const router = express.Router();
 
+const ALLOWED_PIPELINE_OPERATIONS = new Set(['remove_duplicates', 'fill_missing', 'drop_missing_rows', 'normalize', 'trim_strings']);
+const validateSteps = (steps) => {
+  if (!Array.isArray(steps)) return 'steps must be an array';
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object' || Array.isArray(step)) return `Step ${i + 1} must be an object`;
+    if (!ALLOWED_PIPELINE_OPERATIONS.has(step.operation)) return `Unsupported pipeline operation at step ${i + 1}`;
+    if (step.parameters !== undefined && (!step.parameters || typeof step.parameters !== 'object' || Array.isArray(step.parameters))) return `Parameters for step ${i + 1} must be an object`;
+  }
+  return null;
+};
+
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
@@ -21,7 +33,8 @@ router.post('/', authenticate, async (req, res) => {
   try {
     const { name, description = '', steps = [], source_config = {}, destination_config = {} } = req.body;
     if (!name) return res.status(400).json({ error: 'Name required' });
-    if (!Array.isArray(steps)) return res.status(400).json({ error: 'steps must be an array' });
+    const stepsError = validateSteps(steps);
+    if (stepsError) return res.status(400).json({ error: stepsError });
     const result = await pool.query(
       'INSERT INTO pipelines (name, description, steps, source_config, destination_config, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
       [name, description, JSON.stringify(steps), JSON.stringify(source_config), JSON.stringify(destination_config), req.user.id]
@@ -33,6 +46,10 @@ router.post('/', authenticate, async (req, res) => {
 router.put('/:id', authenticate, async (req, res) => {
   try {
     const { name, description, steps, source_config, destination_config, is_active } = req.body;
+    if (steps !== undefined) {
+      const stepsError = validateSteps(steps);
+      if (stepsError) return res.status(400).json({ error: stepsError });
+    }
     const result = await pool.query(
       `UPDATE pipelines SET name=COALESCE($1,name), description=COALESCE($2,description),
        steps=COALESCE($3,steps), source_config=COALESCE($4,source_config),
@@ -59,6 +76,8 @@ router.post('/:id/run', authenticate, async (req, res) => {
     const pipeline = await pool.query('SELECT * FROM pipelines WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!pipeline.rows.length) return res.status(404).json({ error: 'Pipeline not found' });
     const p = pipeline.rows[0];
+    const stepsError = validateSteps(p.steps || []);
+    if (stepsError) return res.status(400).json({ error: stepsError });
 
     const runRes = await pool.query('INSERT INTO pipeline_runs (pipeline_id, status) VALUES ($1,$2) RETURNING id', [p.id, 'running']);
     const runId = runRes.rows[0].id;
@@ -237,9 +256,7 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
       }
     }
 
-    // Mark last run as rolled_back
-    await pool.query(`UPDATE pipeline_runs SET status='rolled_back' WHERE id=$1`, [lastRun.rows[0].id]);
-    res.json({ message: 'Last run marked as rolled back. No snapshot table found — manual restore may be required.', run_id: lastRun.rows[0].id });
+    return res.status(409).json({ error: 'No restorable snapshot exists for the last successful run; the dataset was not changed.' });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
