@@ -53,12 +53,10 @@ const buildNarrative = async ({ variables, mcResult, scenarioName, datasetName }
 // ── Write lineage event ────────────────────────────────────────────────────
 const writeLineage = async (datasetId, eventType, actor, metadata) => {
   if (!datasetId) return;
-  try {
-    await pool.query(
-      `INSERT INTO lineage (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-      [datasetId, eventType, actor, JSON.stringify(metadata)]
-    );
-  } catch { /* lineage table may not exist yet */ }
+  await pool.query(
+    `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4)`,
+    [datasetId, eventType, actor, JSON.stringify(metadata)]
+  );
 };
 
 // ════════════════════════════════════════════════════════════════════════════
