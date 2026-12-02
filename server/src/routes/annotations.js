@@ -83,6 +83,11 @@ router.post('/:datasetId', authenticate, async (req, res) => {
   try {
     const { target_type, target_ref, content } = req.body;
     if (!content) return res.status(400).json({ error: 'content required' });
+    const dsCheck = await pool.query(
+      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
     const r = await pool.query(
       `INSERT INTO annotations (dataset_id, annotation_type, column_name, content, user_id)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
