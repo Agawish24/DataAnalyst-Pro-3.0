@@ -1,7 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
-const { pyPost } = require('../utils/pythonClient');
+const { pyPost, respondPythonError } = require('../utils/pythonClient');
 
 const router = express.Router();
 
@@ -24,8 +24,7 @@ router.post('/:datasetId/explain', authenticate, async (req, res) => {
     const pyRes = await pyPost('/explain', { rows, target_col, feature_cols, task_type }, { timeout: 120000 });
     res.json({ ...pyRes.data, dataset: metaResult.rows[0]?.name });
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return res.status(503).json({ error: 'Python ML service unavailable' });
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
