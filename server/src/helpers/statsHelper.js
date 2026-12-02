@@ -109,7 +109,7 @@ const computeCorrelation = (rows, col1, col2) => {
 const computeFullSummary = (rows) => {
   if (!rows.length) return {};
   const cols = Object.keys(rows[0]);
-  const summary = {};
+  const summary = Object.create(null);
   for (const col of cols) {
     const allVals = rows.map(r => r[col]);
     const vals = allVals.filter(v => v !== null && v !== undefined && v !== '');
@@ -237,9 +237,9 @@ const computeCorrelationMatrix = (rows) => {
     // Only include columns that are predominantly numeric
     return nums.length > rows.length * 0.5;
   });
-  const matrix = {};
+  const matrix = Object.create(null);
   for (const c1 of cols) {
-    matrix[c1] = {};
+    matrix[c1] = Object.create(null);
     for (const c2 of cols) matrix[c1][c2] = computeCorrelation(rows, c1, c2);
   }
   const narratives = generateCorrelationNarratives(matrix, cols);
