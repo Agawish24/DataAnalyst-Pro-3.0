@@ -17,9 +17,9 @@ fi
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "[start.sh] Root dir: $ROOT_DIR"
 
-# Start Python ML service on localhost:8000 (internal, not exposed externally)
+# Start Python ML service on internal container port 8000 (not exposed externally)
 # Use PYTHON_PORT=8000 explicitly so Python doesn't grab Railway's PORT=8080.
-echo "[start.sh] Starting Python analytics service on localhost:8000..."
+echo "[start.sh] Starting internal Python analytics service on port 8000..."
 cd "$ROOT_DIR/python-service"
 PYTHON_PORT=8000 gunicorn app:app --bind 0.0.0.0:8000 --workers 1 --worker-class gthread --threads 2 --timeout 240 --graceful-timeout 30 --access-logfile - --error-logfile - &
 PYTHON_PID=$!
