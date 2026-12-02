@@ -25,10 +25,13 @@ router.get('/activity', authenticate, async (req, res) => {
       params
     );
     const shares = await pool.query(
-      `SELECT id, resource_type, resource_id, shared_with_email, permissions,
-              created_at, 'share' as activity_type
-       FROM shared_resources ORDER BY created_at DESC LIMIT 10`
-    ).catch(() => ({ rows: [] }));
+      `SELECT s.id, s.resource_type, s.resource_id, s.shared_with_email, s.permissions,
+              s.created_at, 'share' as activity_type
+       FROM shares s
+       WHERE s.shared_by=$1 OR s.shared_with_email=(SELECT email FROM users WHERE id=$1)
+       ORDER BY s.created_at DESC LIMIT 10`,
+      [req.user.id]
+    );
     const activity = [...comments.rows, ...shares.rows]
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
       .slice(0, 30);
