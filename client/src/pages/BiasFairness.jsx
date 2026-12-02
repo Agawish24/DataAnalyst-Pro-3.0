@@ -58,7 +58,8 @@ export default function BiasFairness() {
     try {
       const featureCols = cols.filter(c => c !== target && c !== protectedCol);
       const r = await api.post(`/bias-check/${activeDataset.id}/run`,
-        { target_col: target, protected_col: protectedCol, feature_cols: featureCols, task_type: 'classification', positive_class: positiveClass || undefined });
+        { target_col: target, protected_col: protectedCol, feature_cols: featureCols, task_type: 'classification', positive_class: positiveClass || undefined },
+        { timeout: 150000 });
       setResult(r.data);
       toast.success('Fairness analysis complete');
     } catch (e) {
