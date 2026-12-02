@@ -85,7 +85,22 @@ const generateReport = async (req, res) => {
         const rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
         const summary = computeFullSummary(rows);
         const quality = getDataQuality(rows);
-        profile = { overview: { rowCount: rows.length, columnCount: Object.keys(rows[0] || {}).length }, columns: summary, quality };
+        const columns = Object.keys(rows[0] || {});
+        const totalMissing = Object.values(quality.columns || {}).reduce((sum, column) => sum + (Number(column.missing) || 0), 0);
+        const totalCells = rows.length * columns.length;
+        profile = {
+          overview: {
+            rowCount: rows.length,
+            columnCount: columns.length,
+            numericColumns: columns.filter(column => summary[column]?.type === 'numeric').length,
+            categoricalColumns: columns.filter(column => summary[column]?.type === 'categorical').length,
+            totalMissing,
+            missingPct: totalCells ? +(totalMissing / totalCells * 100).toFixed(1) : 0,
+            duplicates: rows.length - new Set(rows.map(row => JSON.stringify(row))).size,
+          },
+          columns: summary,
+          quality,
+        };
       }
       narrativeText = generateNarrative(profile);
     }
