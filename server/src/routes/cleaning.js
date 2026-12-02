@@ -185,7 +185,16 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
       case 'standardize_categories': rows = standardizeCategories(rows, parameters.column, parameters.caseMode || 'title', parameters.mapping || {}); break;
       case 'label_encode': rows = labelEncode(rows, parameters.column); break;
       case 'clean_text': rows = cleanText(rows, parameters.column, { lowercase: parameters.lowercase !== false, removePunctuation: parameters.removePunctuation !== false }); break;
-      case 'validate_constraint': rows = validateConstraint(rows, parameters.column, parameters.operator || '>=', parameters.value, parameters.action || 'remove'); break;
+      case 'validate_constraint': {
+        const action = parameters.action || 'remove';
+        rows = validateConstraint(rows, parameters.column, parameters.operator || '>=', parameters.value, action);
+        if (action === 'flag') {
+          // The flag helper adds _invalid to each row; persist a matching
+          // physical column before saveCleanedRows builds its INSERT.
+          await client.query(`ALTER TABLE "data_${datasetId}" ADD COLUMN IF NOT EXISTS "_invalid" TEXT`);
+        }
+        break;
+      }
       default:
         await client.query('ROLLBACK');
         transactionOpen = false;
