@@ -47,7 +47,7 @@ export default function ExplainableAI() {
         </div>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>Explainable AI</h1>
-          <p style={{ color: '#6b7280', fontSize: 13, margin: 0 }}>SHAP-style feature attribution, permutation importance & partial dependence</p>
+          <p style={{ color: '#6b7280', fontSize: 13, margin: 0 }}>Random Forest feature importance, permutation importance & perturbation-based explanations</p>
         </div>
       </div>
 
