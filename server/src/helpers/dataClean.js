@@ -45,20 +45,25 @@ const fillMissingValues = (rows, strategy = 'none', columns = []) => {
       stats[col] = { mode, isNumeric: false };
     }
   }
-  return rows.map(row => {
+  const cleanedRows = [];
+  for (const row of rows) {
     const newRow = { ...row };
+    let shouldDrop = false;
     for (const col of targetCols) {
       const isEmpty = newRow[col] === null || newRow[col] === undefined || newRow[col] === '';
-      if (isEmpty && stats[col]) {
-        if (strategy === 'mean' && stats[col].isNumeric) newRow[col] = stats[col].mean;
-        else if (strategy === 'median' && stats[col].isNumeric) newRow[col] = stats[col].median;
-        else if (strategy === 'mode') newRow[col] = stats[col].mode;
-        else if (strategy === 'zero') newRow[col] = 0;
-        else if (strategy === 'drop') newRow[col] = '__DROP__';
+      if (!isEmpty || !stats[col]) continue;
+      if (strategy === 'drop') {
+        shouldDrop = true;
+        break;
       }
+      if (strategy === 'mean' && stats[col].isNumeric) newRow[col] = stats[col].mean;
+      else if (strategy === 'median' && stats[col].isNumeric) newRow[col] = stats[col].median;
+      else if (strategy === 'mode') newRow[col] = stats[col].mode;
+      else if (strategy === 'zero') newRow[col] = 0;
     }
-    return newRow;
-  }).filter(row => !Object.values(row).includes('__DROP__'));
+    if (!shouldDrop) cleanedRows.push(newRow);
+  }
+  return cleanedRows;
 };
 
 const dropMissingRows = (rows, columns = []) => {
