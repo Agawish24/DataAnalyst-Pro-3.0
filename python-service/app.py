@@ -1439,6 +1439,7 @@ def explain():
         categorical_cols = list(X.select_dtypes(include=['object', 'category', 'bool']).columns)
         for col in categorical_cols:
             X[col] = LabelEncoder().fit_transform(X[col].astype(str))
+        X = X.replace([np.inf, -np.inf], np.nan)
         X = X.fillna(X.mean(numeric_only=True)).fillna(0)
 
         unique_vals = y.nunique()
@@ -1450,7 +1451,13 @@ def explain():
             y_enc = le_y.fit_transform(y.astype(str))
             model = RandomForestClassifier(n_estimators=80, random_state=42)
         else:
-            y_enc = pd.to_numeric(y, errors='coerce').fillna(0).values
+            y_numeric = pd.to_numeric(y, errors='coerce')
+            valid_target = y_numeric.notna() & np.isfinite(y_numeric.to_numpy(dtype=float))
+            if int(valid_target.sum()) < 10:
+                return jsonify({'error': 'Regression explanation requires at least 10 finite numeric target values'}), 400
+            X = X.loc[valid_target].copy()
+            df = df.loc[valid_target].copy()
+            y_enc = y_numeric.loc[valid_target].to_numpy(dtype=float)
             model = RandomForestRegressor(n_estimators=80, random_state=42)
 
         model.fit(X, y_enc)
