@@ -41,9 +41,18 @@ const groqChat = (messages, model = 'llama-3.1-8b-instant') => new Promise((reso
 const buildNarrative = async (mlData, datasetName, targetCol) => {
   const { best_model, best_score, metric, all_scores, feature_importance, task_type, sample_size } = mlData;
 
+  if (!best_model || best_score === null || best_score === undefined || !Number.isFinite(Number(best_score))) {
+    return 'No model completed cross-validation successfully. Check the dataset features and target distribution, then try again.';
+  }
+
+  const formatScore = (score) => {
+    if (score === null || score === undefined || !Number.isFinite(Number(score))) return 'failed';
+    return metric === 'r2' ? Number(score).toFixed(3) : `${(Number(score) * 100).toFixed(1)}%`;
+  };
+
   const scoreLines = Object.entries(all_scores || {})
-    .sort(([, a], [, b]) => (b || 0) - (a || 0))
-    .map(([m, s]) => `${m}: ${s !== null ? (s * 100).toFixed(1) + '%' : 'failed'}`)
+    .sort(([, a], [, b]) => (Number(b) || -Infinity) - (Number(a) || -Infinity))
+    .map(([m, score]) => `${m}: ${formatScore(score)}`)
     .join(', ');
 
   const topFeatures = Object.entries(feature_importance || {})
@@ -51,13 +60,18 @@ const buildNarrative = async (mlData, datasetName, targetCol) => {
     .map(([f, v]) => `${f} (${(v * 100).toFixed(1)}%)`)
     .join(', ');
 
-  const sorted = Object.entries(all_scores || {}).sort(([, a], [, b]) => (b || 0) - (a || 0));
-  const runner = sorted[1];
-  const gap = runner?.[1] ? ((best_score - runner[1]) * 100).toFixed(1) : null;
+  const rankedScores = Object.entries(all_scores || {})
+    .filter(([, score]) => score !== null && score !== undefined && Number.isFinite(Number(score)))
+    .sort(([, a], [, b]) => Number(b) - Number(a));
+  const runner = rankedScores[1];
+  const gap = runner ? Number(best_score) - Number(runner[1]) : null;
+  const gapText = gap === null ? '' : metric === 'r2'
+    ? `, ahead of ${runner[0]} by ${gap.toFixed(3)} R²`
+    : `, outperforming ${runner[0]} by ${(gap * 100).toFixed(1)} percentage points`;
   const topFeat = Object.entries(feature_importance || {}).sort(([, a], [, b]) => b - a)[0];
 
-  const fallback = `${best_model} achieved the highest ${metric} of ${(best_score * 100).toFixed(1)}%` +
-    (gap ? `, outperforming ${runner[0]} by ${gap}pp` : '') + '. ' +
+  const fallback = `${best_model} achieved the highest ${metric} of ${formatScore(best_score)}` +
+    gapText + '. ' +
     (topFeat ? `The top predictor is "${topFeat[0]}" (${(topFeat[1] * 100).toFixed(1)}% importance). ` : '') +
     `Focus data collection efforts on high-importance features to improve model performance further.`;
 
@@ -66,7 +80,7 @@ const buildNarrative = async (mlData, datasetName, targetCol) => {
   try {
     const r = await groqChat([
       { role: 'system', content: 'You explain ML results in 2-3 sentences of plain business language. Be specific about which model won and why, what the top features mean, and one actionable next step. No markdown, no bullet points.' },
-      { role: 'user', content: `AutoML results on "${datasetName}" (${sample_size?.toLocaleString()} rows), predicting "${targetCol}" (${task_type}).\nWinner: ${best_model} — ${metric}=${(best_score * 100).toFixed(1)}%\nAll models: ${scoreLines}\nTop features: ${topFeatures || 'N/A'}\n\nExplain why ${best_model} won, what the top features reveal, and one business action.` }
+      { role: 'user', content: `AutoML results on "${datasetName}" (${sample_size?.toLocaleString()} rows), predicting "${targetCol}" (${task_type}).\nWinner: ${best_model} — ${metric}=${formatScore(best_score)}\nAll models: ${scoreLines}\nTop features: ${topFeatures || 'N/A'}\n\nExplain why ${best_model} won, what the top features reveal, and one business action.` }
     ]);
     return r?.choices?.[0]?.message?.content || fallback;
   } catch {
