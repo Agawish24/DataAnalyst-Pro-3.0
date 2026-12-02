@@ -332,6 +332,57 @@ async function ensureMissingTables() {
       lineage_snapshot JSONB DEFAULT '{}'::jsonb,
       created_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS alerts (
+      id SERIAL PRIMARY KEY, name TEXT NOT NULL, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+      condition_sql TEXT, threshold_value NUMERIC, comparison_operator TEXT DEFAULT '>',
+      notification_channel TEXT DEFAULT 'in_app', notification_config JSONB DEFAULT '{}'::jsonb,
+      is_active BOOLEAN DEFAULT true, last_triggered TIMESTAMP,
+      created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
+    `);
+    await pool.query(`CREATE TABLE IF NOT EXISTS alert_triggers (
+      id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
+      triggered_at TIMESTAMP DEFAULT NOW(), value NUMERIC, details JSONB DEFAULT '{}'::jsonb
+    `);
+    await pool.query(`CREATE TABLE IF NOT EXISTS webhooks (
+      id SERIAL PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, method TEXT DEFAULT 'POST',
+      event_type TEXT DEFAULT 'manual', threshold_column TEXT, threshold_value NUMERIC, threshold_operator TEXT,
+      rules JSONB DEFAULT '[]'::jsonb, rule_logic TEXT DEFAULT 'OR', severity TEXT DEFAULT 'medium',
+      channel TEXT DEFAULT 'webhook', channel_config JSONB DEFAULT '{}'::jsonb,
+      headers JSONB DEFAULT '{}'::jsonb, payload_template TEXT, min_interval_minutes NUMERIC,
+      shared BOOLEAN DEFAULT false, is_active BOOLEAN DEFAULT true, dataset_id INTEGER,
+      last_triggered TIMESTAMP, trigger_count INTEGER DEFAULT 0,
+      created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
+    `);
+    await pool.query(`CREATE TABLE IF NOT EXISTS alert_history (
+      id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
+      webhook_id INTEGER REFERENCES webhooks(id) ON DELETE CASCADE, triggered_value NUMERIC,
+      status TEXT DEFAULT 'sent', response_code INTEGER, narrative TEXT,
+      metadata JSONB DEFAULT '{}'::jsonb, message TEXT,
+      triggered_at TIMESTAMP DEFAULT NOW(), created_at TIMESTAMP DEFAULT NOW()
+    `);
+    await pool.query(`CREATE TABLE IF NOT EXISTS lineage_events (
+      id BIGSERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL, actor TEXT, metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    `);
+    await pool.query('ALTER TABLE IF EXISTS public.api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP');
+    await pool.query(`
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS rules JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS rule_logic TEXT DEFAULT 'OR';
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS severity TEXT DEFAULT 'medium';
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS channel TEXT DEFAULT 'webhook';
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS channel_config JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS headers JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS payload_template TEXT;
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS min_interval_minutes NUMERIC;
+      ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT false;
+      ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS webhook_id INTEGER;
+      ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS triggered_value NUMERIC;
+      ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS response_code INTEGER;
+      ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS narrative TEXT;
+      ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS triggered_at TIMESTAMP DEFAULT NOW();
+    `);
     await pool.query(`CREATE TABLE IF NOT EXISTS audit_logs (
       id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
       action TEXT NOT NULL, resource_type TEXT, resource_id TEXT,
