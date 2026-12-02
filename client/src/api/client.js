@@ -7,12 +7,12 @@ const api = axios.create({
 
 // Match browser-side timeouts to the longer-running backend ML request budgets.
 const endpointTimeouts = [
-  [/^\\/automl(?:\\/|$)/, 210000],
-  [/^\\/benchmarks(?:\\/|$)/, 210000],
-  [/^\\/(?:explainable-ai|causal)(?:\\/|$)/, 150000],
-  [/^\\/business-questions\\/analyze(?:\\/|$)/, 45000],
-  [/^\\/synthetic\\/generate(?:\\/|$)/, 90000],
-  [/^\\/scenarios\\/(?:monte-carlo|run)(?:\\/|$)/, 90000],
+  [/^\/automl(?:\/|$)/, 210000],
+  [/^\/benchmarks(?:\/|$)/, 210000],
+  [/^\/(?:explainable-ai|causal)(?:\/|$)/, 150000],
+  [/^\/business-questions\/analyze(?:\/|$)/, 45000],
+  [/^\/synthetic\/generate(?:\/|$)/, 90000],
+  [/^\/scenarios\/(?:monte-carlo|run)(?:\/|$)/, 90000],
 ];
 
 api.interceptors.request.use(config => {
