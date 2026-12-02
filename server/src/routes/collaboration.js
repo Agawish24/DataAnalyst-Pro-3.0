@@ -179,7 +179,7 @@ router.post('/share', authenticate, async (req, res) => {
   try {
     const { resource_type, resource_id, shared_with_email, permission = 'read' } = req.body;
     const email = typeof shared_with_email === 'string' ? shared_with_email.trim() : '';
-    if (!email || email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    if (!email || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'A valid recipient email is required' });
     }
     const user = await pool.query('SELECT id, email FROM users WHERE LOWER(email)=LOWER($1)', [email]);
@@ -207,7 +207,7 @@ router.delete('/shares/:resourceType/:resourceId/:sharedWithEmail', authenticate
     // a second decode can corrupt valid addresses containing encoded characters.
     const { resourceType, resourceId } = req.params;
     const sharedWithEmail = typeof req.params.sharedWithEmail === 'string' ? req.params.sharedWithEmail.trim() : '';
-    if (!sharedWithEmail || sharedWithEmail.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(sharedWithEmail)) {
+    if (!sharedWithEmail || sharedWithEmail.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sharedWithEmail)) {
       return res.status(400).json({ error: 'A valid recipient email is required' });
     }
     // Verify the share exists and the caller is authorized
