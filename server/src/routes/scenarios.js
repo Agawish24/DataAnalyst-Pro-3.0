@@ -280,11 +280,15 @@ router.post('/:id/submit-approval', authenticate, async (req, res) => {
        SET status='pending_approval',
            updated_at=NOW(),
            audit_trail=COALESCE(audit_trail, '[]'::jsonb) || $1::jsonb
-       WHERE id=$2 AND created_by=$3
+       WHERE id=$2 AND created_by=$3 AND status='draft'
        RETURNING id`,
       [auditEntry, req.params.id, req.user.id]
     );
-    if (!result.rows.length) return res.status(404).json({ error: 'Scenario not found' });
+    if (!result.rows.length) {
+      const current = await pool.query('SELECT status FROM scenarios WHERE id=$1', [req.params.id]);
+      if (!current.rows.length) return res.status(404).json({ error: 'Scenario not found' });
+      return res.status(409).json({ error: 'Only draft scenarios can be submitted for approval' });
+    }
     res.json({ message: 'Submitted for approval' });
   } catch (err) {
     res.status(500).json({ error: 'Failed to submit scenario for approval' });
@@ -298,20 +302,27 @@ router.post('/:id/approve', authenticate, async (req, res) => {
       user_id: req.user.id,
       at: new Date().toISOString()
     }]);
+    // Approval is a separate governance action: creators cannot approve
+    // their own submissions, and only pending scenarios can transition.
+    if (req.user.role !== 'admin') {
+      const exists = await pool.query('SELECT 1 FROM scenarios WHERE id=$1', [req.params.id]);
+      return res.status(exists.rows.length ? 403 : 404).json({
+        error: exists.rows.length ? 'Only administrators can approve scenarios' : 'Scenario not found'
+      });
+    }
     const result = await pool.query(
       `UPDATE scenarios
        SET status='approved',
            updated_at=NOW(),
            audit_trail=COALESCE(audit_trail, '[]'::jsonb) || $1::jsonb
-       WHERE id=$2 AND (created_by=$3 OR $4='admin')
+       WHERE id=$2 AND status='pending_approval' AND $3='admin'
        RETURNING id`,
-      [auditEntry, req.params.id, req.user.id, req.user.role]
+      [auditEntry, req.params.id, req.user.role]
     );
     if (!result.rows.length) {
-      const exists = await pool.query('SELECT 1 FROM scenarios WHERE id=$1', [req.params.id]);
-      return res.status(exists.rows.length ? 403 : 404).json({
-        error: exists.rows.length ? 'Not authorized to approve this scenario' : 'Scenario not found'
-      });
+      const current = await pool.query('SELECT status FROM scenarios WHERE id=$1', [req.params.id]);
+      if (!current.rows.length) return res.status(404).json({ error: 'Scenario not found' });
+      return res.status(409).json({ error: 'Only pending scenarios can be approved' });
     }
     res.json({ message: 'Approved' });
   } catch (err) {
