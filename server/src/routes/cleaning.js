@@ -79,6 +79,46 @@ const getRenameEntries = (mapping, existingColumns) => {
   return entries;
 };
 
+const validateCleaningRequest = (operation, parameters, rows) => {
+  const columns = new Set(Object.keys(rows[0] || {}));
+  const fail = message => {
+    const err = new Error(message);
+    err.statusCode = 400;
+    throw err;
+  };
+  const requireColumn = column => {
+    if (typeof column !== 'string' || !column.trim()) fail('A valid column is required');
+    if (rows.length && !columns.has(column)) fail(`Column "${column}" does not exist`);
+  };
+  const requireColumnList = value => {
+    if (value !== undefined && !Array.isArray(value)) fail('columns must be an array');
+    const selected = value || [];
+    for (const column of selected) requireColumn(column);
+  };
+
+  if (operation === 'fill_missing') {
+    requireColumnList(parameters.columns);
+    if (!['mean', 'median', 'mode', 'zero', 'drop'].includes(parameters.strategy || 'mean')) {
+      fail('Unsupported missing-value strategy');
+    }
+  } else if (operation === 'drop_missing_rows') {
+    requireColumnList(parameters.columns);
+  } else if (operation === 'normalize') {
+    requireColumn(parameters.column);
+    if (!['minmax', 'zscore'].includes(parameters.method || 'minmax')) fail('Unsupported normalization method');
+  } else if (operation === 'remove_outliers') {
+    requireColumn(parameters.column);
+  } else if (operation === 'convert_type') {
+    requireColumn(parameters.column);
+    if (!['numeric', 'integer', 'text', 'date', 'boolean'].includes(parameters.targetType || 'text')) fail('Unsupported target type');
+  } else if (operation === 'standardize_categories' || operation === 'label_encode' || operation === 'clean_text') {
+    requireColumn(parameters.column);
+    if (operation === 'standardize_categories' && !['title', 'lower', 'upper', 'none'].includes(parameters.caseMode || 'title')) {
+      fail('Unsupported category case mode');
+    }
+  }
+};
+
 const getTableRows = async (datasetId, queryable = pool) => {
   const count = await queryable.query(`SELECT COUNT(*) as cnt FROM "data_${datasetId}"`);
   const totalRows = parseInt(count.rows[0].cnt);
@@ -160,6 +200,7 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'parameters must be an object' });
     }
     let rows = await getTableRows(datasetId, client);
+    validateCleaningRequest(operation, parameters, rows);
     const before = rows.length;
     let schemaRenameMap = null;
 
@@ -255,6 +296,7 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'parameters must be an object' });
     }
     let rows = await getTableRows(datasetId);
+    validateCleaningRequest(operation, parameters, rows);
     const before = rows.length;
     switch (operation) {
       case 'remove_duplicates': rows = removeDuplicates(rows); break;
