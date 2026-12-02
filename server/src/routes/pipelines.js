@@ -59,6 +59,24 @@ router.post('/:id/run', authenticate, async (req, res) => {
     const pipeline = await pool.query('SELECT * FROM pipelines WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!pipeline.rows.length) return res.status(404).json({ error: 'Pipeline not found' });
     const p = pipeline.rows[0];
+    const src = p.source_config || {};
+    const dst = p.destination_config || {};
+
+    // Validate all configured dataset access before creating a run record.
+    if (src.dataset_id) {
+      const srcCheck = await pool.query(
+        'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+        [src.dataset_id, req.user.id, req.user.role]
+      );
+      if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
+    }
+    if (dst.dataset_id) {
+      const dstCheck = await pool.query(
+        'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+        [dst.dataset_id, req.user.id, req.user.role]
+      );
+      if (!dstCheck.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
+    }
 
     const runRes = await pool.query('INSERT INTO pipeline_runs (pipeline_id, status) VALUES ($1,$2) RETURNING id', [p.id, 'running']);
     const runId = runRes.rows[0].id;
@@ -68,18 +86,9 @@ router.post('/:id/run', authenticate, async (req, res) => {
 
     try {
       const steps = p.steps || [];
-      const src = p.source_config || {};
-
       const MAX_ROWS_PIPELINE = 50000;
 
       if (src.dataset_id) {
-          // Verify source dataset ownership
-          const srcCheck = await pool.query(
-            `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-            [src.dataset_id, req.user.id, req.user.role]
-          );
-          if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
-
           // Check total row count before reading — prevent pipeline from silently processing only a sample
           const countResult = await pool.query(`SELECT COUNT(*) as cnt FROM "data_${src.dataset_id}"`);
           const totalRows = parseInt(countResult.rows[0].cnt);
@@ -106,15 +115,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
           else throw new Error(`Unsupported pipeline operation: ${String(operation)}`);
         }
 
-        const dst = p.destination_config || {};
         if (dst.dataset_id) {
-          // Verify destination dataset ownership
-          const dstCheck = await pool.query(
-            `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-            [dst.dataset_id, req.user.id, req.user.role]
-          );
-          if (!dstCheck.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
-
           const cols = rows.length ? Object.keys(rows[0]) : [];
           // Wrap TRUNCATE + batch INSERT in a transaction so destination is never left half-written
           const txClient = await pool.connect();
