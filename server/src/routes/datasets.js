@@ -79,8 +79,8 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
     const safeCols = normalizeColumnNames(originalCols);
     const schema = originalCols.map((col, index) => {
       const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
-      const nums = vals.map(Number).filter(n => !isNaN(n));
-      return { name: safeCols[index], original_name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text', sample: vals.slice(0, 3) };
+      const allNumeric = vals.length > 0 && vals.every(value => Number.isFinite(Number(value)));
+      return { name: safeCols[index], original_name: col, type: allNumeric ? 'numeric' : 'text', sample: vals.slice(0, 3) };
     });
 
     const datasetName = req.body.name || path.basename(originalname, ext);
