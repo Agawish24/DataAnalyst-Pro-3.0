@@ -312,7 +312,10 @@ router.get('/powerbi/:datasetId', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/embed/:chartId', authenticate, async (req, res) => {
   try {
-    const chart = await pool.query('SELECT * FROM saved_charts WHERE id=$1', [req.params.chartId]);
+    const chart = await pool.query(
+      'SELECT * FROM saved_charts WHERE id=$1 AND (user_id=$2 OR $3=\'admin\')',
+      [req.params.chartId, req.user.id, req.user.role]
+    );
     if (!chart.rows.length) return res.status(404).json({ error: 'Chart not found' });
     const c = chart.rows[0];
     const host = process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : 'http://localhost:5000';
