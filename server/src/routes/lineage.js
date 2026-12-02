@@ -461,17 +461,17 @@ router.put('/annotations/:id', authenticate, async (req, res) => {
   try {
     const { content, status } = req.body;
     const fields = [], idx = [req.params.id];
-    if (content !== undefined) { fields.push(`content=${idx.length + 1}`); idx.push(String(content)); }
-    if (status !== undefined) { fields.push(`status=${idx.length + 1}`); idx.push(status); }
+    if (content !== undefined) { fields.push(`content=$${idx.length + 1}`); idx.push(String(content)); }
+    if (status !== undefined) { fields.push(`status=$${idx.length + 1}`); idx.push(status); }
     if (!fields.length) return res.status(400).json({ error: 'No valid annotation fields supplied' });
     fields.push('updated_at=NOW()');
     const userParam = idx.length + 1;
     const roleParam = idx.length + 2;
-    const update = `UPDATE lineage_annotations SET ${fields.join(',')} WHERE id=$1 AND (user_id=${userParam} OR ${roleParam}='admin')`;
+    const update = `UPDATE lineage_annotations SET ${fields.join(',')} WHERE id=$1 AND (user_id=$${userParam} OR $${roleParam}='admin')`;
     await pool.query(update, [...idx, req.user.id, req.user.role]);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
-});
+});;
 
 router.delete('/annotations/:id', authenticate, async (req, res) => {
   try {
