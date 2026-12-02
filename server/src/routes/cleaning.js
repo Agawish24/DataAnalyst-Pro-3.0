@@ -144,7 +144,7 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
             err.statusCode = 400;
             throw err;
           }
-          if (targets.has(target) || (existingColumns.has(target) && !entries.some(([otherSource]) => otherSource === target))) {
+          if (targets.has(target) || existingColumns.has(target)) {
             const err = new Error(`Destination column "${target}" already exists or is duplicated`);
             err.statusCode = 400;
             throw err;
