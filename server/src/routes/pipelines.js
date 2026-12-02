@@ -173,6 +173,11 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
     const dst = p.destination_config || {};
 
     if (!dst.dataset_id) return res.json({ message: 'Pipeline has no destination dataset — nothing to roll back', skipped: true });
+    const destinationAccess = await pool.query(
+      'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [dst.dataset_id, req.user.id, req.user.role]
+    );
+    if (!destinationAccess.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
 
     // Get last successful run to confirm something ran
     const lastRun = await pool.query(
