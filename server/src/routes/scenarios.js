@@ -221,7 +221,7 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
 
     const pyRes = await pyPost('/monte-carlo', {
       variables, iterations, baseline_value: baseline_value || 0
-    }, { timeout: 60000 });
+    }, { timeout: 70000 });
 
     const mcResult = pyRes.data;
     const runAt = new Date().toISOString();
