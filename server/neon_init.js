@@ -222,14 +222,6 @@ async function createSchema() {
     triggered_at TIMESTAMP DEFAULT NOW(), value NUMERIC, details JSONB DEFAULT '{}'
   )`);
 
-  await q(`CREATE TABLE IF NOT EXISTS alert_history (
-    id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
-    webhook_id INTEGER REFERENCES webhooks(id) ON DELETE CASCADE,
-    triggered_value NUMERIC, status TEXT DEFAULT 'sent', response_code INTEGER,
-    narrative TEXT, metadata JSONB DEFAULT '{}'::jsonb,
-    message TEXT, triggered_at TIMESTAMP DEFAULT NOW(), created_at TIMESTAMP DEFAULT NOW()
-  )`);
-
   await q(`CREATE TABLE IF NOT EXISTS webhooks (
     id SERIAL PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
     method TEXT DEFAULT 'POST', event_type TEXT DEFAULT 'manual',
@@ -241,6 +233,14 @@ async function createSchema() {
     is_active BOOLEAN DEFAULT true, dataset_id INTEGER,
     last_triggered TIMESTAMP, trigger_count INTEGER DEFAULT 0,
     created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
+  )`);
+
+  await q(`CREATE TABLE IF NOT EXISTS alert_history (
+    id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
+    webhook_id INTEGER REFERENCES webhooks(id) ON DELETE CASCADE,
+    triggered_value NUMERIC, status TEXT DEFAULT 'sent', response_code INTEGER,
+    narrative TEXT, metadata JSONB DEFAULT '{}'::jsonb,
+    message TEXT, triggered_at TIMESTAMP DEFAULT NOW(), created_at TIMESTAMP DEFAULT NOW()
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS api_keys (
