@@ -63,4 +63,21 @@ const pyGet = async (path, opts = {}) => {
   }
 };
 
-module.exports = { pyPost, pyGet, PYTHON_SERVICE };
+const respondPythonError = (res, error, unavailableMessage = 'Python ML service unavailable') => {
+  if (error.code === 'ECONNREFUSED') {
+    return res.status(503).json({ error: unavailableMessage });
+  }
+  if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+    return res.status(504).json({ error: 'Python ML service timed out. Try fewer rows or columns, then retry.' });
+  }
+  const upstreamStatus = error.response?.status;
+  if (upstreamStatus === 413) {
+    return res.status(413).json({ error: 'The request exceeded the Python service payload limit. Reduce the selected rows or columns and retry.' });
+  }
+  if (upstreamStatus >= 400 && upstreamStatus < 500) {
+    return res.status(upstreamStatus).json(error.response?.data || { error: error.message });
+  }
+  return res.status(500).json({ error: error.response?.data?.error || error.message });
+};
+
+module.exports = { pyPost, pyGet, PYTHON_SERVICE, respondPythonError };
