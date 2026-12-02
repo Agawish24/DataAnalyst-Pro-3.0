@@ -131,8 +131,10 @@ const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
       const q1 = quantile(s, 0.25);
       const q3 = quantile(s, 0.75);
       const iqr = q3 - q1;
-      // Use IQR if available, otherwise use distance from median to furthest value
-      scale = iqr > 0 ? iqr * 1.4826 : (Math.max(...vals) - median > 0 ? Math.max(...vals) - median : null);
+      // IQR estimates normal-distribution sigma as IQR / 1.349.
+      // If both MAD and IQR are zero, use the degenerate-spread rule below:
+      // values different from the median are outliers, on either side.
+      scale = iqr > 0 ? iqr / 1.349 : null;
     } else {
       scale = madMedian * 1.4826; // consistency constant for normal distribution
     }
@@ -146,8 +148,9 @@ const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
   return rows.filter(row => {
     const v = parseFloat(row[column]);
     if (!Number.isFinite(v)) return true;
-    // When scale is null (zero variance), no value can be an outlier
-    if (scale === null) return true;
+    // For zero standard deviation all values equal the center. For zero MAD
+    // and zero IQR, flag any non-median value symmetrically.
+    if (scale === null) return method === 'mad' ? v === center : true;
     return Math.abs(v - center) <= threshold * scale;
   });
 };
