@@ -160,6 +160,23 @@ async function createSchema() {
     fixes JSONB DEFAULT '[]', created_at TIMESTAMP DEFAULT NOW()
   )`);
 
+  await q(`CREATE TABLE IF NOT EXISTS vibe_coding_keys (
+    id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL, api_key TEXT NOT NULL, created_at TIMESTAMP DEFAULT NOW(),
+    UNIQUE(user_id, model_id)
+  )`);
+  await q(`CREATE TABLE IF NOT EXISTS vibe_coding_sessions (
+    id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL, language TEXT, action TEXT,
+    tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT NOW()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_vibe_coding_sessions_user_created ON vibe_coding_sessions(user_id, created_at DESC)');
+  await q(`CREATE TABLE IF NOT EXISTS zoho_oauth_states (
+    nonce_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+
   await q(`CREATE TABLE IF NOT EXISTS comments (
     id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
     target_type TEXT NOT NULL, target_id TEXT NOT NULL, content TEXT NOT NULL,
