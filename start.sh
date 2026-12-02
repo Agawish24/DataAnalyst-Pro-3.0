@@ -18,9 +18,10 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "[start.sh] Root dir: $ROOT_DIR"
 
 # Start Python ML service on localhost:8000 (internal, not exposed externally)
+# Use PYTHON_PORT=8000 explicitly so Python doesn't grab Railway's PORT=8080.
 echo "[start.sh] Starting Python analytics service on localhost:8000..."
 cd "$ROOT_DIR/python-service"
-python3 app.py &
+PYTHON_PORT=8000 python3 app.py &
 PYTHON_PID=$!
 echo "[start.sh] Python PID: $PYTHON_PID"
 
