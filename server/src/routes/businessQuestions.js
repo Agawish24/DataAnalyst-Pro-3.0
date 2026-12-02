@@ -42,7 +42,7 @@ const runMultiMethodAnomalyDetection = async (rows, numericCols, targetCol) => {
       target_col: targetCol,
       zscore_threshold: 3.0,
       contamination: 0.05,
-    }, { timeout: 30000 });
+    }, { timeout: 50000 });
     return r.data;
   } catch (e) {
     return null; // graceful fallback
