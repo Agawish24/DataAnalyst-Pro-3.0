@@ -90,7 +90,8 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const { target_col, feature_cols, task_type } = req.body;
     if (!target_col) return res.status(400).json({ error: 'target_col required' });
 
-    const datasetId = req.params.datasetId;
+    const datasetId = Number(req.params.datasetId);
+    if (!Number.isSafeInteger(datasetId) || datasetId < 1) return res.status(400).json({ error: 'Invalid dataset ID' });
     const ds = await pool.query(
       `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
@@ -98,7 +99,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const [dataResult, metaResult] = await Promise.all([
-      pool.query(`SELECT * FROM data_${datasetId} LIMIT 3000`),
+      pool.query(`SELECT * FROM data_${datasetId} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 3000`, [datasetId]),
       pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
     ]);
 
@@ -157,11 +158,16 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
     const { dataset_ids, join_key, target_col, feature_cols, task_type } = req.body;
-    if (!dataset_ids?.length || dataset_ids.length < 2) return res.status(400).json({ error: 'Provide at least 2 dataset_ids' });
+    if (!Array.isArray(dataset_ids) || dataset_ids.length < 2 || dataset_ids.length > 10 || dataset_ids.some(id => !Number.isSafeInteger(Number(id)) || Number(id) < 1)) {
+      return res.status(400).json({ error: 'Provide between 2 and 10 valid positive dataset IDs' });
+    }
+    const safeDatasetIds = dataset_ids.map(Number);
+    if (new Set(safeDatasetIds).size !== safeDatasetIds.length) return res.status(400).json({ error: 'dataset_ids must not contain duplicates' });
+    if (join_key && safeDatasetIds.length !== 2) return res.status(400).json({ error: 'Join mode requires exactly two datasets' });
     if (!target_col) return res.status(400).json({ error: 'target_col required' });
 
     // Verify ownership of all datasets
-    for (const id of dataset_ids) {
+    for (const id of safeDatasetIds) {
       const dsCheck = await pool.query(
         `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
         [id, req.user.id, req.user.role]
@@ -170,11 +176,11 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     }
 
     const [allRows, metas] = await Promise.all([
-      Promise.all(dataset_ids.map(id =>
-        pool.query(`SELECT * FROM data_${id} LIMIT 2000`)
+      Promise.all(safeDatasetIds.map(id =>
+        pool.query(`SELECT * FROM data_${id} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 2000`, [id])
           .then(r => r.rows.map(row => { const { row_index, ...rest } = row; return rest; }))
       )),
-      Promise.all(dataset_ids.map(id =>
+      Promise.all(safeDatasetIds.map(id =>
         pool.query('SELECT name FROM datasets WHERE id=$1', [id]).then(r => r.rows[0]?.name || `Dataset ${id}`)
       )),
     ]);
@@ -186,7 +192,8 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
       allRows[1].forEach(r => { if (r[join_key] != null) lookup[String(r[join_key])] = r; });
       merged = allRows[0].map(row => ({ ...row, ...(lookup[String(row[join_key])] || {}) })).filter(r => r[target_col] != null);
     } else {
-      merged = allRows.flat().filter(r => r[target_col] != null).slice(0, 3000);
+      const perDatasetLimit = Math.max(1, Math.floor(3000 / allRows.length));
+      merged = allRows.flatMap(rows => rows.filter(row => row[target_col] != null).slice(0, perDatasetLimit)).slice(0, 3000);
     }
 
     if (merged.length < 20) return res.status(400).json({ error: 'Merged dataset has fewer than 20 valid rows — try union-stack mode (no join key) or check that the target column exists in both datasets' });
@@ -203,7 +210,7 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const narrative = await buildNarrative(mlData, datasetLabel, target_col);
 
     const governance = {
-      datasets: dataset_ids.map((id, i) => ({ id, name: metas[i] })),
+      datasets: safeDatasetIds.map((id, i) => ({ id, name: metas[i] })),
       merge_strategy: join_key ? `inner join on "${join_key}"` : 'union-stack',
       merged_rows: merged.length,
       target_col,
