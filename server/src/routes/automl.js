@@ -188,9 +188,19 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     // Union-stack datasets (column superset — works when schemas differ)
     let merged;
     if (join_key) {
-      const lookup = {};
-      allRows[1].forEach(r => { if (r[join_key] != null) lookup[String(r[join_key])] = r; });
-      merged = allRows[0].map(row => ({ ...row, ...(lookup[String(row[join_key])] || {}) })).filter(r => r[target_col] != null);
+      const lookup = new Map();
+      allRows[1].forEach(row => {
+        if (row[join_key] == null) return;
+        const key = String(row[join_key]);
+        if (!lookup.has(key)) lookup.set(key, []);
+        lookup.get(key).push(row);
+      });
+      // Inner join: discard left rows without a matching right-side key and retain duplicate-key matches.
+      merged = allRows[0].flatMap(row => {
+        if (row[join_key] == null) return [];
+        const matches = lookup.get(String(row[join_key])) || [];
+        return matches.map(match => ({ ...row, ...match }));
+      }).filter(row => row[target_col] != null);
     } else {
       const perDatasetLimit = Math.max(1, Math.floor(3000 / allRows.length));
       merged = allRows.flatMap(rows => rows.filter(row => row[target_col] != null).slice(0, perDatasetLimit)).slice(0, 3000);
