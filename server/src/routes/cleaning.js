@@ -161,6 +161,7 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
     }
     let rows = await getTableRows(datasetId, client);
     const before = rows.length;
+    let schemaRenameMap = null;
 
     switch (operation) {
       case 'remove_duplicates': rows = removeDuplicates(rows); break;
@@ -184,7 +185,8 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
             `ALTER TABLE "data_${datasetId}" RENAME COLUMN ${quotePgIdentifier(source)} TO ${quotePgIdentifier(target)}`
           );
         }
-        rows = renameColumns(rows, Object.fromEntries(entries.map(([source, target]) => [source, String(target).trim()])));
+        schemaRenameMap = Object.fromEntries(entries.map(([source, target]) => [source, String(target).trim()]));
+        rows = renameColumns(rows, schemaRenameMap);
         break;
       }
       case 'remove_outliers': rows = removeOutliers(rows, parameters.column, getOutlierThreshold(parameters.threshold)); break;
@@ -209,6 +211,21 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
     }
 
     await saveCleanedRows(client, datasetId, rows);
+    if (schemaRenameMap || (operation === 'validate_constraint' && parameters.action === 'flag')) {
+      const meta = await client.query('SELECT schema FROM datasets WHERE id=$1', [datasetId]);
+      const storedSchema = meta.rows[0]?.schema || [];
+      const fields = Array.isArray(storedSchema)
+        ? storedSchema.filter(field => field && typeof field.name === 'string')
+        : Object.entries(storedSchema).map(([name, type]) => ({ name, type }));
+      const nextSchema = fields.map(field => ({ ...field, name: schemaRenameMap?.[field.name] || field.name }));
+      if (operation === 'validate_constraint' && parameters.action === 'flag' && !nextSchema.some(field => field.name === '_invalid')) {
+        nextSchema.push({ name: '_invalid', original_name: '_invalid', type: 'text' });
+      }
+      await client.query(
+        'UPDATE datasets SET schema=$1, column_count=$2, updated_at=NOW() WHERE id=$3',
+        [JSON.stringify(nextSchema), nextSchema.length, datasetId]
+      );
+    }
     await client.query(
       'INSERT INTO data_cleaning_jobs (dataset_id, operation, parameters, rows_before, rows_after, status, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)',
       [datasetId, operation, JSON.stringify(parameters), before, rows.length, 'success', req.user.id]
