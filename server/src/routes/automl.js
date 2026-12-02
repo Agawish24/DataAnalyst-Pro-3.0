@@ -116,12 +116,14 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
-    const [dataResult, metaResult] = await Promise.all([
-      pool.query(`SELECT * FROM data_${datasetId} LIMIT 3000`),
+    const [dataResult, countResult, metaResult] = await Promise.all([
+      pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT 3000`),
+      pool.query(`SELECT COUNT(*)::int AS total_rows FROM data_${datasetId}`),
       pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
     ]);
 
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
+    const sourceRowsTotal = countResult.rows[0]?.total_rows ?? rows.length;
     const datasetName = metaResult.rows[0]?.name || `Dataset ${req.params.datasetId}`;
     const detectedTask = detectTaskType(rows, target_col, task_type);
     const runAt = new Date().toISOString();
@@ -145,6 +147,11 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
       run_at: runAt,
       run_at_display: new Date(runAt).toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }),
       sample_size: mlData.sample_size,
+      source_rows_total: sourceRowsTotal,
+      rows_loaded_for_training: rows.length,
+      sampling: sourceRowsTotal > rows.length
+        ? 'First 3,000 rows by row_index; remaining rows were not included'
+        : 'All available rows loaded',
       models_compared: Object.keys(mlData.all_scores || {}).length,
     };
 
@@ -187,15 +194,23 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
       if (!dsCheck.rows.length) return res.status(404).json({ error: `Dataset ${id} not found or access denied` });
     }
 
-    const [allRows, metas] = await Promise.all([
-      Promise.all(dataset_ids.map(id =>
-        pool.query(`SELECT * FROM data_${id} LIMIT 2000`)
-          .then(r => r.rows.map(row => { const { row_index, ...rest } = row; return rest; }))
-      )),
+    const [sourceData, metas] = await Promise.all([
+      Promise.all(dataset_ids.map(async id => {
+        const [data, count] = await Promise.all([
+          pool.query(`SELECT * FROM data_${id} ORDER BY row_index ASC LIMIT 2000`),
+          pool.query(`SELECT COUNT(*)::int AS total_rows FROM data_${id}`),
+        ]);
+        return {
+          rows: data.rows.map(row => { const { row_index, ...rest } = row; return rest; }),
+          totalRows: count.rows[0]?.total_rows ?? data.rows.length,
+        };
+      })),
       Promise.all(dataset_ids.map(id =>
         pool.query('SELECT name FROM datasets WHERE id=$1', [id]).then(r => r.rows[0]?.name || `Dataset ${id}`)
       )),
     ]);
+    const allRows = sourceData.map(source => source.rows);
+    const sourceRowsTotal = sourceData.map(source => source.totalRows);
 
     // Union-stack datasets (column superset — works when schemas differ)
     let merged;
@@ -224,6 +239,9 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
       datasets: dataset_ids.map((id, i) => ({ id, name: metas[i] })),
       merge_strategy: join_key ? `inner join on "${join_key}"` : 'union-stack',
       merged_rows: merged.length,
+      source_rows_total: sourceRowsTotal,
+      rows_loaded_per_source: allRows.map(rows => rows.length),
+      sampling: 'Up to 2,000 rows per source dataset, ordered by row_index; union-stack is additionally capped at 3,000 merged rows',
       target_col,
       task_type: detectedTask,
       run_at: runAt,
