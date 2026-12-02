@@ -11,7 +11,7 @@ const removeDuplicates = (rows) => {
 const fillMissingValues = (rows, strategy = 'none', columns = []) => {
   if (!rows.length) return rows;
   const targetCols = columns.length ? columns : Object.keys(rows[0]);
-  const stats = {};
+  const stats = Object.create(null);
   for (const col of targetCols) {
     const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
     const nums = vals.map(Number).filter(Number.isFinite);
@@ -24,20 +24,20 @@ const fillMissingValues = (rows, strategy = 'none', columns = []) => {
         ? sorted[Math.floor(n / 2)]
         : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
       // Mode: most frequent value; if tie, return smallest value; null if all unique
-      const freq = {};
-      nums.forEach(v => freq[v] = (freq[v] || 0) + 1);
-      const maxFreq = Math.max(...Object.values(freq));
-      const modes = Object.entries(freq)
+      const freq = new Map();
+      nums.forEach(v => freq.set(v, (freq.get(v) || 0) + 1));
+      const maxFreq = Math.max(...freq.values());
+      const modes = [...freq.entries()]
         .filter(([_, c]) => c === maxFreq)
-        .map(([v]) => parseFloat(v))
+        .map(([v]) => v)
         .sort((a, b) => a - b);
       const mode = maxFreq === 1 && n > 1 ? null : modes[0];
       stats[col] = { mean, median, mode, isNumeric: true };
     } else {
-      const freq = {};
-      vals.forEach(v => freq[v] = (freq[v] || 0) + 1);
-      const maxFreq = Math.max(...Object.values(freq));
-      const modes = Object.entries(freq)
+      const freq = new Map();
+      vals.forEach(v => freq.set(v, (freq.get(v) || 0) + 1));
+      const maxFreq = Math.max(...freq.values());
+      const modes = [...freq.entries()]
         .filter(([_, c]) => c === maxFreq)
         .map(([v]) => v)
         .sort();
@@ -111,7 +111,10 @@ const quantile = (sorted, q) => {
 
 const renameColumns = (rows, mapping) =>
   rows.map(row => Object.fromEntries(
-    Object.entries(row).map(([k, v]) => [mapping[k] || k, v])
+    Object.entries(row).map(([k, v]) => [
+      Object.prototype.hasOwnProperty.call(mapping, k) && mapping[k] ? mapping[k] : k,
+      v,
+    ])
   ));
 
 // Remove rows where column value is beyond N standard deviations from the mean
@@ -196,8 +199,8 @@ const standardizeCategories = (rows, column, caseMode = 'title', mapping = {}) =
     let val = row[column];
     if (val === null || val === undefined) return row;
     let s = String(val).trim();
-    if (mapping[s]) { s = mapping[s]; }
-    else if (mapping[s.toLowerCase()]) { s = mapping[s.toLowerCase()]; }
+    if (Object.prototype.hasOwnProperty.call(mapping, s)) { s = mapping[s]; }
+    else if (Object.prototype.hasOwnProperty.call(mapping, s.toLowerCase())) { s = mapping[s.toLowerCase()]; }
     if (caseMode === 'lower') s = s.toLowerCase();
     else if (caseMode === 'upper') s = s.toUpperCase();
     else if (caseMode === 'title') s = s.replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
@@ -209,10 +212,10 @@ const standardizeCategories = (rows, column, caseMode = 'title', mapping = {}) =
 // WARNING: introduces arbitrary ordinal relationships — use only for tree-based models, not linear models
 const labelEncode = (rows, column) => {
   const unique = [...new Set(rows.map(r => r[column]).filter(v => v !== null && v !== undefined && v !== ''))].sort();
-  const map = Object.fromEntries(unique.map((v, i) => [String(v), i]));
+  const map = new Map(unique.map((v, i) => [String(v), i]));
   return rows.map(row => {
     const key = String(row[column]);
-    return { ...row, [column]: map[key] !== undefined ? map[key] : null };
+    return { ...row, [column]: map.has(key) ? map.get(key) : null };
   });
 };
 
@@ -274,7 +277,7 @@ const validateConstraint = (rows, column, operator, value, action = 'remove') =>
 const getDataQuality = (rows) => {
   if (!rows.length) return {};
   const cols = Object.keys(rows[0]);
-  const report = { totalRows: rows.length, columns: {} };
+  const report = { totalRows: rows.length, columns: Object.create(null) };
   for (const col of cols) {
     const vals = rows.map(r => r[col]);
     const missing = vals.filter(v => v === null || v === undefined || v === '').length;
