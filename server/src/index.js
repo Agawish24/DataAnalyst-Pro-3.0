@@ -383,6 +383,45 @@ async function ensureMissingTables() {
       ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
       ALTER TABLE IF EXISTS public.alert_history ADD COLUMN IF NOT EXISTS triggered_at TIMESTAMP DEFAULT NOW();
     `);
+    await pool.query(`CREATE TABLE IF NOT EXISTS reports (
+      id SERIAL PRIMARY KEY, dataset_id INTEGER, title TEXT NOT NULL,
+      template TEXT DEFAULT 'default', content JSONB DEFAULT '{}'::jsonb,
+      html_content TEXT DEFAULT '', created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS annotations (
+      id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
+      dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+      row_index INTEGER, column_name TEXT, content TEXT NOT NULL,
+      annotation_type TEXT DEFAULT 'note', target_type TEXT DEFAULT 'column',
+      target_id TEXT, created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS data_profiles (
+      id SERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+      profile_data JSONB DEFAULT '{}'::jsonb, generated_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query(`
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS dataset_id INTEGER;
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS title TEXT;
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS template TEXT DEFAULT 'default';
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS content JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS html_content TEXT DEFAULT '';
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS created_by INTEGER;
+      ALTER TABLE IF EXISTS public.reports ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS user_id INTEGER;
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS dataset_id INTEGER;
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS row_index INTEGER;
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS column_name TEXT;
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS content TEXT;
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS annotation_type TEXT DEFAULT 'note';
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS target_type TEXT DEFAULT 'column';
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS target_id TEXT;
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+      ALTER TABLE IF EXISTS public.annotations ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
+      ALTER TABLE IF EXISTS public.data_profiles ADD COLUMN IF NOT EXISTS dataset_id INTEGER;
+      ALTER TABLE IF EXISTS public.data_profiles ADD COLUMN IF NOT EXISTS profile_data JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE IF EXISTS public.data_profiles ADD COLUMN IF NOT EXISTS generated_at TIMESTAMP DEFAULT NOW();
+    `);
     await pool.query(`CREATE TABLE IF NOT EXISTS audit_logs (
       id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
       action TEXT NOT NULL, resource_type TEXT, resource_id TEXT,
