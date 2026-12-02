@@ -265,7 +265,7 @@ const validateConstraint = (rows, column, operator, value, action = 'remove') =>
     if (operator === '<'  ) return Number.isFinite(v) && Number.isFinite(num) && v < num;
     if (operator === '==' ) return String(rowVal) === String(value);
     if (operator === '!=' ) return String(rowVal) !== String(value);
-    if (operator === 'not_empty') return rowVal !== null && rowVal !== undefined && rowVal !== '';
+    if (operator === 'not_empty') return rowVal !== null && rowVal !== undefined && !(typeof rowVal === 'string' && rowVal.trim() === '');
     return true;
   };
   if (action === 'remove') return rows.filter(row => test(row[column]));
