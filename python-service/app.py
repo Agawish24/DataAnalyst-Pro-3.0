@@ -2086,10 +2086,14 @@ def causal():
         ipw_failed, reg_failed = False, False
         ps_mean_treated, ps_mean_control = None, None
 
+        # Encode controls once so category-to-code mappings remain stable
+        # across the original fit and every bootstrap replicate.
+        Xc = None
         if control_cols:
-            Xc = df_valid[control_cols].copy()
-            for col in Xc.select_dtypes(include='object').columns:
-                Xc[col] = LabelEncoder().fit_transform(Xc[col].astype(str))
+            Xc_frame = df_valid[control_cols].copy()
+            for col in Xc_frame.select_dtypes(include=['object', 'category', 'bool']).columns:
+                Xc_frame[col] = LabelEncoder().fit_transform(Xc_frame[col].astype(str))
+            Xc = Xc_frame.apply(pd.to_numeric, errors='coerce')
             Xc = Xc.fillna(Xc.mean(numeric_only=True)).fillna(0).values
 
             # IPW estimation (independent of regression)
@@ -2138,10 +2142,7 @@ def causal():
                     # Bootstrap IPW ATE
                     try:
                         prop_b = LogisticRegression(max_iter=200, random_state=42)
-                        Xcb = df_valid.iloc[idx][control_cols].copy()
-                        for col in Xcb.select_dtypes(include='object').columns:
-                            Xcb[col] = LabelEncoder().fit_transform(Xcb[col].astype(str))
-                        Xcb = Xcb.fillna(Xcb.mean(numeric_only=True)).fillna(0).values
+                        Xcb = Xc[idx]
                         prop_b.fit(Xcb, tb)
                         ps_b_raw = prop_b.predict_proba(Xcb)[:, 1]
                         # Check overlap on unclipped bootstrap scores
@@ -2219,7 +2220,10 @@ def causal():
         if not reg_failed:
             interp += f'Regression-adjusted: {reg_ate:+.4f}. '
 
-        interp += f'95% CI (bootstrap): [{ci_low:+.4f}, {ci_high:+.4f}]. '
+        if ci_low is not None and ci_high is not None:
+            interp += f'95% CI (bootstrap): [{ci_low:+.4f}, {ci_high:+.4f}] ({ci_replicates} successful replicates). '
+        else:
+            interp += f'95% CI unavailable ({ci_replicates} successful bootstrap replicates; at least {MIN_BOOTSTRAP_REPLICATES} required). '
         interp += f'Effect is {direction}. '
         interp += '⚠️ This is observational data — association does not imply causation. Results depend on unconfoundedness assumption.'
 
