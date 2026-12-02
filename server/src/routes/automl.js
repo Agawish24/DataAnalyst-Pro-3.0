@@ -142,7 +142,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
 
     const pyRes = await pyPost('/automl', {
       data: rows, target_col, feature_cols, task_type: detectedTask
-    }, { timeout: 180000 });
+    }, { timeout: 230000 });
 
     const mlData = pyRes.data;
 
@@ -302,7 +302,7 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
 
     const pyRes = await pyPost('/automl', {
       data: merged, target_col, feature_cols, task_type: detectedTask
-    }, { timeout: 180000 });
+    }, { timeout: 230000 });
 
     const mlData = pyRes.data;
     const datasetLabel = metas.join(' + ');
