@@ -228,7 +228,28 @@ const cleanText = (rows, column, options = {}) => {
 
 // Validate a constraint rule; rows failing it are flagged or removed
 const validateConstraint = (rows, column, operator, value, action = 'remove') => {
+  const allowedOperators = new Set(['>=', '<=', '>', '<', '==', '!=', 'not_empty']);
+  if (!allowedOperators.has(operator)) {
+    const err = new Error('Unsupported constraint operator');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!['remove', 'flag'].includes(action)) {
+    const err = new Error('Constraint action must be remove or flag');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (rows.length && !Object.prototype.hasOwnProperty.call(rows[0], column)) {
+    const err = new Error(`Column "${column}" does not exist`);
+    err.statusCode = 400;
+    throw err;
+  }
   const num = parseFloat(value);
+  if (['>=', '<=', '>', '<'].includes(operator) && !Number.isFinite(num)) {
+    const err = new Error('Numeric constraint operators require a finite numeric value');
+    err.statusCode = 400;
+    throw err;
+  }
   const test = (rowVal) => {
     const v = parseFloat(rowVal);
     if (operator === '>=' ) return Number.isFinite(v) && Number.isFinite(num) && v >= num;
