@@ -344,22 +344,21 @@ async function ensureMissingTables() {
       last_validated_at TIMESTAMP, last_score INTEGER,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     )`);
-    // Compatibility migration: Google Sheets imports write datasets.column_count.
-    // Backfill existing rows from their stored schema without overwriting known values.
+    // Compatibility migrations for existing production databases.
+    // ALTER TABLE IF EXISTS keeps startup safe when an optional feature table is absent.
     await pool.query(`
-      DO $
-      BEGIN
-        IF to_regclass('public.datasets') IS NOT NULL THEN
-          ALTER TABLE public.datasets ADD COLUMN IF NOT EXISTS column_count INTEGER;
-          UPDATE public.datasets
-          SET column_count = CASE
-            WHEN jsonb_typeof(schema) = 'array' THEN jsonb_array_length(schema)
-            ELSE 0
-          END
-          WHERE column_count IS NULL;
-          ALTER TABLE public.datasets ALTER COLUMN column_count SET DEFAULT 0;
-        END IF;
-      END $;
+      ALTER TABLE IF EXISTS public.datasets ADD COLUMN IF NOT EXISTS column_count INTEGER;
+      UPDATE public.datasets
+      SET column_count = CASE
+        WHEN jsonb_typeof(schema) = 'array' THEN jsonb_array_length(schema)
+        ELSE 0
+      END
+      WHERE column_count IS NULL;
+      ALTER TABLE IF EXISTS public.datasets ALTER COLUMN column_count SET DEFAULT 0;
+
+      ALTER TABLE IF EXISTS public.scenarios ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft';
+      ALTER TABLE IF EXISTS public.scenarios ADD COLUMN IF NOT EXISTS audit_trail JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE IF EXISTS public.scenarios ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
     `);
     console.log('[startup] Core tables verified/created');
   } catch (e) {
