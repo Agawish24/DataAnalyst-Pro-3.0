@@ -191,11 +191,25 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
         const snap = ver.rows[0].snapshot_table;
         const snapExists = await pool.query(`SELECT to_regclass($1)`, [snap]);
         if (snapExists.rows[0].to_regclass) {
-          await pool.query(`TRUNCATE data_${dst.dataset_id}`);
-          await pool.query(`INSERT INTO data_${dst.dataset_id} SELECT * FROM ${snap}`);
-          const cnt = await pool.query(`SELECT COUNT(*) FROM data_${dst.dataset_id}`);
-          await pool.query(`UPDATE pipeline_runs SET status='rolled_back' WHERE id=$1`, [lastRun.rows[0].id]);
-          return res.json({ message: `Rolled back dataset ${dst.dataset_id} to snapshot ${snap}`, rows: parseInt(cnt.rows[0].count), rolled_back: true });
+          const destinationTable = quotePgIdentifier(`data_${dst.dataset_id}`);
+          const snapshotTable = quotePgIdentifier(snap);
+          const txClient = await pool.connect();
+          let restoredRows = 0;
+          try {
+            await txClient.query('BEGIN');
+            await txClient.query(`TRUNCATE TABLE ${destinationTable}`);
+            await txClient.query(`INSERT INTO ${destinationTable} SELECT * FROM ${snapshotTable}`);
+            const cnt = await txClient.query(`SELECT COUNT(*)::int AS count FROM ${destinationTable}`);
+            restoredRows = cnt.rows[0].count;
+            await txClient.query(`UPDATE pipeline_runs SET status='rolled_back' WHERE id=$1`, [lastRun.rows[0].id]);
+            await txClient.query('COMMIT');
+          } catch (restoreError) {
+            await txClient.query('ROLLBACK').catch(() => {});
+            throw restoreError;
+          } finally {
+            txClient.release();
+          }
+          return res.json({ message: `Rolled back dataset ${dst.dataset_id} to snapshot ${snap}`, rows: restoredRows, rolled_back: true });
         }
       }
     }
