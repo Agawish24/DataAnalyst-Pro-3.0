@@ -8,11 +8,18 @@ on:
       - "python-service/checker.py"
       - "python-service/torture_test.py"
       - "python-service/test_torture_test_metrics.py"
+      - "python-service/checker_recovery_prototype.py"
+      - "python-service/test_checker_recovery_prototype.py"
+      - "python-service/requirements-checker-prototype.txt"
       - ".github/workflows/checker-regression.yml"
   pull_request:
     paths:
       - "python-service/checker.py"
       - "python-service/torture_test.py"
+      - "python-service/test_torture_test_metrics.py"
+      - "python-service/checker_recovery_prototype.py"
+      - "python-service/test_checker_recovery_prototype.py"
+      - "python-service/requirements-checker-prototype.txt"
       - ".github/workflows/checker-regression.yml"
 
 permissions:
@@ -28,11 +35,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install isolated parser prototype dependencies
+        run: python -m pip install -r python-service/requirements-checker-prototype.txt
       - name: Compile checker and tests
-        run: python -m py_compile python-service/checker.py python-service/torture_test.py
+        run: python -m py_compile python-service/checker.py python-service/torture_test.py python-service/checker_recovery_prototype.py python-service/test_checker_recovery_prototype.py
       - name: Test benchmark metric accounting
         working-directory: python-service
         run: python -m unittest -v test_torture_test_metrics.py
+      - name: Test Tree-sitter recovery prototype
+        working-directory: python-service
+        run: python -m unittest -v test_checker_recovery_prototype.py
       - name: Run checker regression suite
         working-directory: python-service
         run: python torture_test.py
