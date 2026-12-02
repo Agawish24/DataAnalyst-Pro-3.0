@@ -106,7 +106,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
         }
 
         const dst = p.destination_config || {};
-        if (dst.dataset_id && rows.length) {
+        if (dst.dataset_id) {
           // Verify destination dataset ownership
           const dstCheck = await pool.query(
             `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
@@ -114,7 +114,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
           );
           if (!dstCheck.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
 
-          const cols = Object.keys(rows[0]);
+          const cols = rows.length ? Object.keys(rows[0]) : [];
           // Wrap TRUNCATE + batch INSERT in a transaction so destination is never left half-written
           const txClient = await pool.connect();
           try {
