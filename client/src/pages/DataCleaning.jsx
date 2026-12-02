@@ -34,10 +34,10 @@ const OPERATIONS = [
   },
   {
     id: 'remove_outliers', label: 'Remove Outliers', category: 'Essential',
-    desc: 'Drop rows where a numeric value is beyond N standard deviations',
+    desc: 'Drop rows beyond a robust median-absolute-deviation (MAD) threshold',
     params: [
       { id: 'column', label: 'Column', type: 'numeric_col' },
-      { id: 'threshold', label: 'Std-Dev Threshold', type: 'number', default: '3' },
+      { id: 'threshold', label: 'Robust Z-Score Threshold', type: 'number', default: '3' },
     ],
   },
   {
