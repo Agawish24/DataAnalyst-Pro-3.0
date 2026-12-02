@@ -58,7 +58,9 @@ echo "[start.sh] Node.js PID: $NODE_PID"
 
 cleanup() {
   echo "[start.sh] Shutting down..."
-  kill $PYTHON_PID $NODE_PID 2>/dev/null
+  kill "$PYTHON_PID" "$NODE_PID" 2>/dev/null || true
+  wait "$PYTHON_PID" 2>/dev/null || true
+  wait "$NODE_PID" 2>/dev/null || true
   exit 0
 }
 trap cleanup SIGTERM SIGINT
@@ -72,4 +74,3 @@ kill "$PYTHON_PID" "$NODE_PID" 2>/dev/null || true
 wait "$PYTHON_PID" 2>/dev/null || true
 wait "$NODE_PID" 2>/dev/null || true
 exit 1
-echo "[start.sh] Node.js exited."
