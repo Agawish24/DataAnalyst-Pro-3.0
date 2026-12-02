@@ -1316,6 +1316,7 @@ def explain():
         target_col = body.get('target_col', '')
         feature_cols = body.get('feature_cols', [])
         task_type = body.get('task_type', 'auto')
+        requested_positive_class = body.get('positive_class')
 
         df = pd.DataFrame(rows)
         ok, err = validate_df(df, min_rows=10, context='explain')
@@ -1341,9 +1342,16 @@ def explain():
         if task_type == 'auto':
             task_type = 'classification' if (unique_vals <= 10 or not pd.to_numeric(y, errors='coerce').notna().all()) else 'regression'
 
+        positive_class_label = None
+        positive_class_idx = None
         if task_type == 'classification':
             le_y = LabelEncoder()
             y_enc = le_y.fit_transform(y.astype(str))
+            class_labels = le_y.classes_.tolist()
+            positive_class_label = str(requested_positive_class) if requested_positive_class is not None else str(y.astype(str).value_counts().idxmax())
+            if positive_class_label not in class_labels:
+                return jsonify({'error': f'positive_class must be one of: {class_labels}'}), 400
+            positive_class_idx = class_labels.index(positive_class_label)
             model = RandomForestClassifier(n_estimators=80, random_state=42)
         else:
             y_enc = pd.to_numeric(y, errors='coerce').fillna(0).values
@@ -1413,7 +1421,10 @@ def explain():
             pdp = []
             for v in vals:
                 X_tmp[feat] = v
-                pdp.append(round(float(model.predict(X_tmp).mean()), 4))
+                if task_type == 'classification':
+                    pdp.append(round(float(model.predict_proba(X_tmp)[:, positive_class_idx].mean()), 4))
+                else:
+                    pdp.append(round(float(model.predict(X_tmp).mean()), 4))
             partial_dependence[feat] = [{'x': round(float(v), 4), 'y': p} for v, p in zip(vals, pdp)]
 
         return jsonify({
@@ -1421,12 +1432,14 @@ def explain():
             'permutation_importance': perm_importance,
             'local_explanations': local_explanations,
             'partial_dependence': partial_dependence,
+            'partial_dependence_class': positive_class_label,
             'model': 'RandomForest',
             'method': 'perturbation_based',  # NOT SHAP
             'methodology_notes': [
                 'Global importance: Random Forest impurity (MDI) — can be biased toward high-cardinality features',
                 'Permutation importance: computed on held-out validation split (no data leakage) for datasets >50 rows; for smaller datasets, computed on training data (less reliable)',
-                'Local explanations: mean-substitution perturbation — contributions may not sum exactly to prediction',
+                'Local explanations: mean-substitution perturbation — classification uses the predicted-class probability; contributions may not sum exactly to prediction',
+                'Partial dependence: classification uses the selected class probability; regression uses the predicted numeric value',
                 'This is NOT SHAP. Values are approximations for directional insight only.',
             ],
             'task_type': task_type,
