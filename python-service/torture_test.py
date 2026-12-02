@@ -2,7 +2,7 @@
 """
 Torture test suite for checker.py static analysis engine.
 
-Design: 50 isolated single-defect test cases per language (SQL, Python, R).
+Design: isolated defect cases plus clean regression cases for each language (case counts are derived from the test lists).
 Each test case contains exactly ONE deliberate defect and asserts that the
 checker detects it (True Positive). Clean cases (expected=None) assert that
 NO error is reported.
@@ -333,28 +333,34 @@ def check_contains_any(errors, keywords):
 
 
 def run_language_suite(name, tests, language):
-    """Run a single language torture suite. Returns (detected, total, details)."""
-    detected = 0
+    """Run a language suite and report positive recall separately from clean-case specificity."""
+    true_positives = 0
+    positive_total = 0
+    clean_passes = 0
+    clean_total = 0
     details = []
+
     for test_id, code, expected in tests:
         try:
             errors = run_checks(language, code)
         except Exception as ex:
             print(f"    CRASH at {test_id}: {ex}")
-            details.append({
-                "test_id": test_id,
-                "expected": expected,
-                "detected": False,
-                "error_count": 0,
-                "messages": [f"CRASH: {ex}"],
-            })
-            continue
-        if expected is None:
-            found = len(errors) == 0
+            errors = []
+            crashed = True
         else:
-            found = check_contains_any(errors, expected)
-        if found:
-            detected += 1
+            crashed = False
+
+        if expected is None:
+            clean_total += 1
+            found = not crashed and len(errors) == 0
+            if found:
+                clean_passes += 1
+        else:
+            positive_total += 1
+            found = not crashed and check_contains_any(errors, expected)
+            if found:
+                true_positives += 1
+
         details.append({
             "test_id": test_id,
             "expected": expected,
@@ -362,7 +368,8 @@ def run_language_suite(name, tests, language):
             "error_count": len(errors),
             "messages": [e.get("message", "") for e in errors[:3]],
         })
-    return detected, len(tests), details
+
+    return true_positives, positive_total, clean_passes, clean_total, details
 
 
 def main():
@@ -372,38 +379,47 @@ def main():
     print()
 
     results = {}
-    for lang_name, tests in [("SQL", SQL_TESTS), ("Python", PYTHON_TESTS), ("R", R_TESTS)]:
-        detected, total, details = run_language_suite(lang_name, tests, lang_name.lower())
-        results[lang_name] = (detected, total, details)
-        recall = detected / total * 100
-        status = "PASS" if recall >= 90 else "BELOW TARGET"
+    suites = [("SQL", SQL_TESTS), ("Python", PYTHON_TESTS), ("R", R_TESTS)]
+    for lang_name, tests in suites:
+        tp, positives, clean_passes, clean_total, details = run_language_suite(
+            lang_name, tests, lang_name.lower()
+        )
+        recall = (tp / positives * 100) if positives else 0.0
+        clean_rate = (clean_passes / clean_total * 100) if clean_total else 0.0
+        false_positives = clean_total - clean_passes
+        status = "PASS" if recall >= 90 and false_positives == 0 else "BELOW TARGET"
+        results[lang_name] = (tp, positives, clean_passes, clean_total, details)
         print(f"--- {lang_name} ---")
-        print(f"  Detected: {detected}/{total} ({recall:.0f}%) — {status}")
-        missed = [d for d in details if not d["detected"]]
+        print(f"  True-positive recall: {tp}/{positives} ({recall:.1f}%)")
+        print(f"  Clean-case pass rate: {clean_passes}/{clean_total} ({clean_rate:.1f}%)")
+        print(f"  False positives: {false_positives}/{clean_total}")
+        print(f"  Status: {status}")
+        missed = [d for d in details if d["expected"] is not None and not d["detected"]]
+        false_positive_cases = [d for d in details if d["expected"] is None and not d["detected"]]
         if missed:
-            print(f"  MISSED ({len(missed)}):")
+            print(f"  MISSED DEFECTS ({len(missed)}):")
             for d in missed:
                 print(f"    - {d['test_id']}: expected '{d['expected']}', "
                       f"got {d['error_count']} error(s): {d['messages']}")
+        if false_positive_cases:
+            print(f"  FALSE POSITIVES ({len(false_positive_cases)}):")
+            for d in false_positive_cases:
+                print(f"    - {d['test_id']}: got {d['error_count']} error(s): {d['messages']}")
         print()
 
     print("=" * 70)
-    print("HONEST SCORECARD (Recall = Detected / 50, capped at 100%)")
+    print("BASELINE SCORECARD")
     print("=" * 70)
-    total_detected = 0
-    total_cases = 0
-    for lang_name in ["SQL", "Python", "R"]:
-        detected, total, _ = results[lang_name]
-        total_detected += detected
-        total_cases += total
-        recall = detected / total * 100
-        status = "PASS" if recall >= 90 else "BELOW TARGET"
-        print(f"  {lang_name:8s}: {detected:3d}/{total} = {recall:5.0f}%  [{status}]")
-    overall = total_detected / total_cases * 100
-    print(f"  {'OVERALL':8s}: {total_detected:3d}/{total_cases} = {overall:5.0f}%")
-    print()
-    print("Note: Scores are capped at 100%. No >100% inflation from duplicate detections.")
-    print("PASS threshold: >= 90% recall (45+/50 isolated defects).")
+    total_tp = sum(v[0] for v in results.values())
+    total_positives = sum(v[1] for v in results.values())
+    total_clean_passes = sum(v[2] for v in results.values())
+    total_clean = sum(v[3] for v in results.values())
+    overall_recall = (total_tp / total_positives * 100) if total_positives else 0.0
+    overall_clean_rate = (total_clean_passes / total_clean * 100) if total_clean else 0.0
+    print(f"  True-positive recall: {total_tp}/{total_positives} ({overall_recall:.1f}%)")
+    print(f"  Clean-case pass rate: {total_clean_passes}/{total_clean} ({overall_clean_rate:.1f}%)")
+    print(f"  False positives: {total_clean - total_clean_passes}/{total_clean}")
+    print("  Target: >= 90% positive-case recall and zero false positives.")
 
 
 if __name__ == "__main__":
