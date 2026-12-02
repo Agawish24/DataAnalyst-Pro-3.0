@@ -65,6 +65,10 @@ test('hasScope: null required scope allows access (no restriction)', () => {
   assert.equal(hasScope(['read'], null), true);
 });
 
+test('hasScope: unknown required scope is denied', () => {
+  assert.equal(hasScope(['admin'], 'delete'), false);
+});
+
 // ── requireApiKeyScope() middleware tests ─────────────────────────────────
 
 test('requireApiKeyScope: non-API-key requests pass through', () => {
@@ -86,15 +90,20 @@ test('requireApiKeyScope: API key with sufficient scope passes', () => {
 });
 
 test('requireApiKeyScope: API key with insufficient scope is rejected', () => {
-  let called = false;
+  let nextCalled = false;
+  let statusCode = null;
+  let responseBody = null;
   const res = {
-    status: () => ({ json: () => { called = true; return res; } }),
+    status: code => {
+      statusCode = code;
+      return { json: body => { responseBody = body; return res; } };
+    },
   };
   const req = { apiKey: { isApiKey: true, scopes: ['read'] } };
-  const next = () => { called = true; };
-  requireApiKeyScope('write')(req, res, next);
-  // next should NOT be called
-  // The status().json() pattern is used in Express
+  requireApiKeyScope('write')(req, res, () => { nextCalled = true; });
+  assert.equal(nextCalled, false);
+  assert.equal(statusCode, 403);
+  assert.deepEqual(responseBody, { error: 'Insufficient API key scope: write required' });
 });
 
 // ── BigQuery validation logic tests ───────────────────────────────────────
