@@ -314,6 +314,10 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
     ...anomaly,
     source_row_index: anomalySampleSourceIndices[Number(anomaly.index)] ?? null,
   }));
+  const mappedSeries = (mlResult?.series || []).map(point => ({
+    ...point,
+    source_row_index: anomalySampleSourceIndices[Number(point.index)] ?? null,
+  }));
 
   // 3. JS-side statistical findings
   let findings = jsSideDetection(rows, targetCol, targetStats);
@@ -386,7 +390,8 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
     suggestedQueries,
     narrative,
     anomalyData: mlResult ? {
-      series: mlResult.series,
+      series: mappedSeries,
+      sample_row_indices: anomalySampleSourceIndices,
       anomalies: mappedAnomalies,
       summary: mlSummary,
       colStats: mlResult.col_stats,
