@@ -234,17 +234,45 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const sourceRowsTotal = sourceData.map(source => source.totalRows);
 
     // Union-stack all sources, or perform a true inner join across every
-    // selected dataset. Preserve duplicate-key matches (many-to-many) instead
-    // of silently overwriting them in a single-row lookup.
+    // selected dataset. Preserve duplicate-key matches and prevent non-key
+    // column collisions from silently overwriting values from earlier sources.
     let merged;
+    let joinColumnMappings = [];
     if (join_key) {
       if (allRows.some(rows => rows.length && !Object.prototype.hasOwnProperty.call(rows[0], join_key))) {
         return res.status(400).json({ error: `Join key "${join_key}" must exist in every source dataset` });
       }
-      merged = allRows[0].filter(row => row[join_key] != null);
-      for (let sourceIndex = 1; sourceIndex < allRows.length && merged.length; sourceIndex++) {
+      const usedColumns = new Set(Object.keys(allRows[0][0] || {}));
+      const joinRows = [allRows[0]];
+      joinColumnMappings = parsedDatasetIds.map((id, index) => ({ dataset_id: id, columns: {} }));
+      for (const col of Object.keys(allRows[0][0] || {})) joinColumnMappings[0].columns[col] = col;
+
+      for (let sourceIndex = 1; sourceIndex < allRows.length; sourceIndex++) {
+        const sourceId = parsedDatasetIds[sourceIndex];
+        const sourceColumns = Object.keys(allRows[sourceIndex][0] || {});
+        const mapping = {};
+        for (const col of sourceColumns) {
+          let mappedName = col;
+          if (col !== join_key && usedColumns.has(mappedName)) {
+            mappedName = col + '__dataset_' + sourceId;
+            let suffix = 2;
+            while (usedColumns.has(mappedName)) mappedName = col + '__dataset_' + sourceId + '_' + suffix++;
+          }
+          mapping[col] = mappedName;
+          usedColumns.add(mappedName);
+        }
+        joinColumnMappings[sourceIndex].columns = mapping;
+        joinRows.push(allRows[sourceIndex].map(row => {
+          const mapped = {};
+          for (const [col, value] of Object.entries(row)) mapped[mapping[col] || col] = value;
+          return mapped;
+        }));
+      }
+
+      merged = joinRows[0].filter(row => row[join_key] != null);
+      for (let sourceIndex = 1; sourceIndex < joinRows.length && merged.length; sourceIndex++) {
         const lookup = new Map();
-        for (const sourceRow of allRows[sourceIndex]) {
+        for (const sourceRow of joinRows[sourceIndex]) {
           const key = sourceRow[join_key];
           if (key === null || key === undefined) continue;
           const normalizedKey = String(key);
@@ -287,6 +315,7 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
       source_rows_total: sourceRowsTotal,
       rows_loaded_per_source: allRows.map(rows => rows.length),
       sampling: 'Deterministic pseudo-random sample of up to 2,000 rows per source, keyed by row_index and dataset ID; merged training data is capped at 3,000 rows',
+      column_mappings: joinColumnMappings,
       target_col,
       task_type: detectedTask,
       run_at: runAt,
