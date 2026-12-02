@@ -200,7 +200,7 @@ export default function ExplainableAI() {
       {!result && !loading && (
         <div style={{ ...card, textAlign: 'center', padding: 60 }}>
           <Brain size={40} color="#374151" style={{ marginBottom: 12 }} />
-          <p style={{ color: '#6b7280', margin: 0 }}>Select a dataset and target column, then click <strong>Explain</strong> to run SHAP-style feature attribution.</p>
+          <p style={{ color: '#6b7280', margin: 0 }}>Select a dataset and target column, then click <strong>Explain</strong> to run Random Forest feature attribution and perturbation-based explanations.</p>
         </div>
       )}
     </div>
