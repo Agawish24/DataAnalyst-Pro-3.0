@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useData } from '../context/DataContext';
 import api from '../api/client';
 import toast from 'react-hot-toast';
@@ -22,25 +22,38 @@ export default function Annotations() {
   const [editContent, setEditContent] = useState('');
   const [form, setForm] = useState({ target_type: 'column', target_ref: '', content: '' });
 
-  useEffect(() => { fetchDatasets(); }, []);
-  useEffect(() => { if (activeDataset) { loadAnnotations(); loadColumns(); } }, [activeDataset, filterType]);
+  const activeDatasetId = activeDataset?.id;
 
-  const loadAnnotations = async () => {
+  const loadAnnotations = useCallback(async () => {
+    if (!activeDatasetId) return;
     try {
       const params = {};
       if (filterType) params.target_type = filterType;
-      const r = await api.get(`/annotations/${activeDataset.id}`, { params });
+      const r = await api.get(`/annotations/${activeDatasetId}`, { params });
       setAnnotations(r.data);
-    } catch {}
-  };
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to load annotations');
+    }
+  }, [activeDatasetId, filterType]);
 
-  const loadColumns = async () => {
+  const loadColumns = useCallback(async () => {
+    if (!activeDatasetId) return;
     try {
-      const r = await api.get(`/datasets/${activeDataset.id}`);
+      const r = await api.get(`/datasets/${activeDatasetId}`);
       const schema = r.data.schema || [];
       setColumns(Array.isArray(schema) ? schema.map(c => c.name) : Object.keys(schema));
-    } catch {}
-  };
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Failed to load dataset columns');
+    }
+  }, [activeDatasetId]);
+
+  useEffect(() => { fetchDatasets(); }, [fetchDatasets]);
+  useEffect(() => {
+    if (activeDatasetId) {
+      loadAnnotations();
+      loadColumns();
+    }
+  }, [activeDatasetId, loadAnnotations, loadColumns]);
 
   const add = async () => {
     if (!form.content.trim()) return toast.error('Content required');
