@@ -114,9 +114,14 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
     const { target_col, feature_cols, task_type } = req.body;
-    if (!target_col) return res.status(400).json({ error: 'target_col required' });
+    if (typeof target_col !== 'string' || !target_col) return res.status(400).json({ error: 'target_col required' });
+    if (feature_cols !== undefined && (!Array.isArray(feature_cols) || feature_cols.some(col => typeof col !== 'string') || new Set(feature_cols).size !== feature_cols.length)) {
+      return res.status(400).json({ error: 'feature_cols must be a list of unique column names' });
+    }
+    if (task_type !== undefined && !['auto', 'classification', 'regression'].includes(task_type)) return res.status(400).json({ error: 'Invalid task_type' });
 
-    const datasetId = req.params.datasetId;
+    const datasetId = Number(req.params.datasetId);
+    if (!Number.isSafeInteger(datasetId) || datasetId <= 0) return res.status(400).json({ error: 'Invalid dataset ID' });
     const ds = await pool.query(
       `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
       [datasetId, req.user.id, req.user.role]
@@ -124,7 +129,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
     const [dataResult, countResult, metaResult] = await Promise.all([
-      pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT 3000`),
+      pool.query(`SELECT * FROM data_${datasetId} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 3000`, [datasetId]),
       pool.query(`SELECT COUNT(*)::int AS total_rows FROM data_${datasetId}`),
       pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
     ]);
@@ -157,7 +162,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
       source_rows_total: sourceRowsTotal,
       rows_loaded_for_training: rows.length,
       sampling: sourceRowsTotal > rows.length
-        ? 'First 3,000 rows by row_index; remaining rows were not included'
+        ? 'Deterministic pseudo-random sample of up to 3,000 rows, keyed by row_index and dataset ID'
         : 'All available rows loaded',
       models_compared: Object.keys(mlData.all_scores || {}).length,
     };
@@ -170,7 +175,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
          mlData.best_model, mlData.best_score, JSON.stringify(mlData)]
       ),
       pool.query(
-        `INSERT INTO lineage (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+        `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
         [req.params.datasetId, 'automl_run', `user:${req.user.id}`,
          JSON.stringify({ best_model: mlData.best_model, score: mlData.best_score, metric: mlData.metric, run_at: runAt, models_compared: governance.models_compared })]
       ).catch(() => {}),
@@ -189,11 +194,20 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const pythonCheck = requirePython(res);
     if (pythonCheck) return pythonCheck;
     const { dataset_ids, join_key, target_col, feature_cols, task_type } = req.body;
-    if (!dataset_ids?.length || dataset_ids.length < 2) return res.status(400).json({ error: 'Provide at least 2 dataset_ids' });
-    if (!target_col) return res.status(400).json({ error: 'target_col required' });
+    if (!Array.isArray(dataset_ids) || dataset_ids.length < 2 || dataset_ids.length > 5) return res.status(400).json({ error: 'Provide between 2 and 5 dataset_ids' });
+    const parsedDatasetIds = dataset_ids.map(id => Number(id));
+    if (parsedDatasetIds.some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(parsedDatasetIds).size !== parsedDatasetIds.length) {
+      return res.status(400).json({ error: 'dataset_ids must contain unique positive integer IDs' });
+    }
+    if (typeof target_col !== 'string' || !target_col) return res.status(400).json({ error: 'target_col required' });
+    if (join_key !== undefined && join_key !== null && join_key !== '' && typeof join_key !== 'string') return res.status(400).json({ error: 'join_key must be a column name' });
+    if (feature_cols !== undefined && (!Array.isArray(feature_cols) || feature_cols.some(col => typeof col !== 'string') || new Set(feature_cols).size !== feature_cols.length)) {
+      return res.status(400).json({ error: 'feature_cols must be a list of unique column names' });
+    }
+    if (task_type !== undefined && !['auto', 'classification', 'regression'].includes(task_type)) return res.status(400).json({ error: 'Invalid task_type' });
 
     // Verify ownership of all datasets
-    for (const id of dataset_ids) {
+    for (const id of parsedDatasetIds) {
       const dsCheck = await pool.query(
         `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
         [id, req.user.id, req.user.role]
@@ -202,9 +216,9 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     }
 
     const [sourceData, metas] = await Promise.all([
-      Promise.all(dataset_ids.map(async id => {
+      Promise.all(parsedDatasetIds.map(async id => {
         const [data, count] = await Promise.all([
-          pool.query(`SELECT * FROM data_${id} ORDER BY row_index ASC LIMIT 2000`),
+          pool.query(`SELECT * FROM data_${id} ORDER BY md5(row_index::text || ':' || $1::text) LIMIT 2000`, [id]),
           pool.query(`SELECT COUNT(*)::int AS total_rows FROM data_${id}`),
         ]);
         return {
@@ -212,7 +226,7 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
           totalRows: count.rows[0]?.total_rows ?? data.rows.length,
         };
       })),
-      Promise.all(dataset_ids.map(id =>
+      Promise.all(parsedDatasetIds.map(id =>
         pool.query('SELECT name FROM datasets WHERE id=$1', [id]).then(r => r.rows[0]?.name || `Dataset ${id}`)
       )),
     ]);
@@ -267,12 +281,12 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const narrative = await buildNarrative(mlData, datasetLabel, target_col);
 
     const governance = {
-      datasets: dataset_ids.map((id, i) => ({ id, name: metas[i] })),
+      datasets: parsedDatasetIds.map((id, i) => ({ id, name: metas[i] })),
       merge_strategy: join_key ? `inner join on "${join_key}"` : 'union-stack',
       merged_rows: merged.length,
       source_rows_total: sourceRowsTotal,
       rows_loaded_per_source: allRows.map(rows => rows.length),
-      sampling: 'Up to 2,000 rows per source dataset, ordered by row_index; joined or union-stacked training data is capped at 3,000 merged rows',
+      sampling: 'Deterministic pseudo-random sample of up to 2,000 rows per source, keyed by row_index and dataset ID; merged training data is capped at 3,000 rows',
       target_col,
       task_type: detectedTask,
       run_at: runAt,
