@@ -2,7 +2,7 @@ const express = require('express');
 const https = require('https');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
-const { pyPost } = require('../utils/pythonClient');
+const { pyPost, respondPythonError } = require('../utils/pythonClient');
 
 const router = express.Router();
 
@@ -231,8 +231,7 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
 
     res.json({ ...mcResult, narrative, governance });
   } catch (err) {
-    if (err.code === 'ECONNREFUSED') return res.status(503).json({ error: 'Python ML service unavailable' });
-    res.status(500).json({ error: err.response?.data?.error || err.message });
+    return respondPythonError(res, err);
   }
 });
 
