@@ -335,6 +335,12 @@ async function ensureMissingTables() {
       results JSONB DEFAULT '{}', total_ms INTEGER,
       created_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS lineage_events (
+      id SERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL, actor TEXT, metadata JSONB DEFAULT '{}',
+      created_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_lineage_events_dataset_created ON lineage_events(dataset_id, created_at DESC)');
     await pool.query(`CREATE TABLE IF NOT EXISTS data_contracts (
       id SERIAL PRIMARY KEY, name TEXT NOT NULL,
       description TEXT DEFAULT '',
