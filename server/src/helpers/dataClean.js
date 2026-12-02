@@ -14,7 +14,7 @@ const fillMissingValues = (rows, strategy = 'none', columns = []) => {
   const stats = {};
   for (const col of targetCols) {
     const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
-    const nums = vals.map(Number).filter(n => !isNaN(n));
+    const nums = vals.map(Number).filter(Number.isFinite);
     if (nums.length) {
       const sorted = [...nums].sort((a, b) => a - b);
       const n = sorted.length;
@@ -69,14 +69,14 @@ const dropMissingRows = (rows, columns = []) => {
 };
 
 const normalizeColumn = (rows, column, method = 'minmax') => {
-  const vals = rows.map(r => parseFloat(r[column])).filter(n => !isNaN(n));
+  const vals = rows.map(r => parseFloat(r[column])).filter(Number.isFinite);
   if (!vals.length) return rows;
   const min = Math.min(...vals), max = Math.max(...vals);
   const mean = vals.reduce((a,b)=>a+b,0)/vals.length;
   const std = Math.sqrt(vals.reduce((a,b)=>a+(b-mean)**2,0)/vals.length);
   return rows.map(row => {
     const val = parseFloat(row[column]);
-    if (isNaN(val)) return row;
+    if (!Number.isFinite(val)) return row;
     let normalized;
     if (method === 'minmax') normalized = max === min ? 0 : (val - min) / (max - min);
     else if (method === 'zscore') normalized = std === 0 ? 0 : (val - mean) / std;
@@ -112,7 +112,7 @@ const renameColumns = (rows, mapping) =>
 // Remove rows where column value is beyond N standard deviations from the mean
 // Uses median absolute deviation (MAD) as default for robustness to outliers
 const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
-  const vals = rows.map(r => parseFloat(r[column])).filter(n => !isNaN(n));
+  const vals = rows.map(r => parseFloat(r[column])).filter(Number.isFinite);
   if (vals.length < 4) return rows;
   let center, scale;
   if (method === 'mad') {
@@ -145,7 +145,7 @@ const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
   }
   return rows.filter(row => {
     const v = parseFloat(row[column]);
-    if (isNaN(v)) return true;
+    if (!Number.isFinite(v)) return true;
     // When scale is null (zero variance), no value can be an outlier
     if (scale === null) return true;
     return Math.abs(v - center) <= threshold * scale;
@@ -228,10 +228,10 @@ const validateConstraint = (rows, column, operator, value, action = 'remove') =>
   const num = parseFloat(value);
   const test = (rowVal) => {
     const v = parseFloat(rowVal);
-    if (operator === '>=' ) return !isNaN(v) && v >= num;
-    if (operator === '<=' ) return !isNaN(v) && v <= num;
-    if (operator === '>'  ) return !isNaN(v) && v > num;
-    if (operator === '<'  ) return !isNaN(v) && v < num;
+    if (operator === '>=' ) return Number.isFinite(v) && Number.isFinite(num) && v >= num;
+    if (operator === '<=' ) return Number.isFinite(v) && Number.isFinite(num) && v <= num;
+    if (operator === '>'  ) return Number.isFinite(v) && Number.isFinite(num) && v > num;
+    if (operator === '<'  ) return Number.isFinite(v) && Number.isFinite(num) && v < num;
     if (operator === '==' ) return String(rowVal) === String(value);
     if (operator === '!=' ) return String(rowVal) !== String(value);
     if (operator === 'not_empty') return rowVal !== null && rowVal !== undefined && rowVal !== '';
@@ -251,7 +251,7 @@ const getDataQuality = (rows) => {
     const missing = vals.filter(v => v === null || v === undefined || v === '').length;
     const nonEmpty = vals.filter(v => v !== null && v !== undefined && v !== '');
     const unique = new Set(nonEmpty).size;
-    const nums = nonEmpty.map(Number).filter(n => !isNaN(n));
+    const nums = nonEmpty.map(Number).filter(Number.isFinite);
     const mean = nums.length ? nums.reduce((a,b)=>a+b,0)/nums.length : null;
     const std = nums.length && mean !== null
       ? Math.sqrt(nums.reduce((a,b)=>a+(b-mean)**2,0)/nums.length) : null;
