@@ -126,6 +126,9 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
     logAction({ userId: req.user.id, action: 'upload_dataset', resourceType: 'dataset', resourceId: dataset.id, meta: { name: dataset.name, rows: rows.length, columns: schema.length, source: ext }, ipAddress: req.ip });
     res.status(201).json({ ...dataset, schema, preview: rows.slice(0, 5) });
   } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
     res.status(500).json({ error: err.message });
   }
 });
@@ -336,8 +339,13 @@ router.post('/google-sheets', authenticate, async (req, res) => {
   } catch (err) {
     const msg = err.response?.status === 403 ? 'Sheet is private. Share the sheet publicly (Anyone with link → Viewer) first.'
       : err.response?.status === 404 ? 'Sheet not found. Check the URL.'
+      : err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED' ? 'The remote sheet request timed out.'
       : err.message;
-    res.status(500).json({ error: msg });
+    const status = err.response?.status === 403 ? 403
+      : err.response?.status === 404 ? 404
+      : err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED' ? 504
+      : err.response ? 502 : 500;
+    res.status(status).json({ error: msg });
   }
 });
 
