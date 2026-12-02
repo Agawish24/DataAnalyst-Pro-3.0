@@ -230,9 +230,18 @@ async function createSchema() {
     id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL, key_hash TEXT NOT NULL, key_prefix TEXT NOT NULL,
     scopes TEXT[] DEFAULT '{}', last_used TIMESTAMP,
-    request_count INTEGER DEFAULT 0, is_active BOOLEAN DEFAULT true,
+    request_count INTEGER DEFAULT 0, rows_returned INTEGER DEFAULT 0, is_active BOOLEAN DEFAULT true,
     created_at TIMESTAMP DEFAULT NOW()
   )`);
+  await q('ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS rows_returned INTEGER DEFAULT 0');
+
+  await q(`CREATE TABLE IF NOT EXISTS api_usage_log (
+    id SERIAL PRIMARY KEY, api_key_id INTEGER REFERENCES api_keys(id) ON DELETE CASCADE,
+    endpoint TEXT NOT NULL, dataset_id INTEGER REFERENCES datasets(id) ON DELETE SET NULL,
+    rows_returned INTEGER DEFAULT 0, status_code INTEGER,
+    ip_address TEXT, duration_ms INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT NOW()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_api_usage_log_key_created ON api_usage_log(api_key_id, created_at DESC)');
 
   await q(`CREATE TABLE IF NOT EXISTS integration_credentials (
     id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
