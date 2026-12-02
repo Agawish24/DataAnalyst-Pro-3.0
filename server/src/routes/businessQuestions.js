@@ -89,6 +89,19 @@ const jsSideDetection = (rows, targetCol, stats) => {
   return findings;
 };
 
+const formatAnomalyMethodSummary = (mlSummary) => {
+  const labels = { zscore: 'Z-score', iqr: 'IQR', isolation_forest: 'Isolation Forest', dbscan: 'DBSCAN' };
+  const executed = (mlSummary?.methods || []).map(method => labels[method] || method);
+  const flagged = Object.entries(mlSummary?.methods_agreement || {}).map(([key, count]) => {
+    const method = key.replace(/_flagged$/, '');
+    return `${labels[method] || method} flagged ${count}`;
+  });
+  const skipped = Object.entries(mlSummary?.methods_skipped || {}).map(([method, reason]) =>
+    `${labels[method] || method}: ${reason}`
+  );
+  return `${executed.length} detection methods executed (${executed.join(', ')}). ${flagged.join(', ')}.${skipped.length ? ` Skipped: ${skipped.join('; ')}` : ''}`;
+};
+
 // ── Groq prescriptive narrative ──────────────────────────────────────────────
 const buildGroqNarrative = async (question, targetCol, stats, findings, mlSummary, governance) => {
   if (!process.env.GROQ_API_KEY) return buildFallbackNarrative(question, targetCol, stats, findings, mlSummary);
@@ -97,7 +110,7 @@ const buildGroqNarrative = async (question, targetCol, stats, findings, mlSummar
     `Question: "${question}"`,
     `Target metric: ${targetCol}`,
     stats ? `Stats: mean=${stats.mean}, std=${stats.std}, min=${stats.min}, max=${stats.max}` : '',
-    mlSummary ? `ML Anomaly Detection: ${mlSummary.anomalies_found} anomalies found (${mlSummary.anomaly_rate}% of ${mlSummary.total_rows} rows). Methods: Z-score flagged ${mlSummary.methods_agreement?.zscore_flagged || 0}, IQR flagged ${mlSummary.methods_agreement?.iqr_flagged || 0}, Isolation Forest flagged ${mlSummary.methods_agreement?.isolation_forest_flagged || 0}.` : '',
+    mlSummary ? `ML Anomaly Detection: ${mlSummary.anomalies_found} anomalies found (${mlSummary.anomaly_rate}% of ${mlSummary.total_rows} rows). ${formatAnomalyMethodSummary(mlSummary)}` : '',
     findings.length > 0 ? `Statistical findings:\n${findings.map(f => `- [${f.severity.toUpperCase()}] ${f.title}: ${f.detail}`).join('\n')}` : 'No high-confidence findings from statistical analysis.',
     governance ? `Governance: Dataset "${governance.name}", v${governance.version || '1.0'}, imported ${governance.imported || 'recently'}, ${governance.row_count || '?'} rows.` : '',
   ].filter(Boolean).join('\n');
@@ -123,7 +136,7 @@ const buildFallbackNarrative = (question, metric, stats, findings, mlSummary) =>
   text += `Key Metric: ${metric} · Range: ${stats.min} – ${stats.max} · Mean: ${stats.mean} · Std Dev: ${stats.std}\n\n`;
 
   if (mlSummary && mlSummary.anomalies_found > 0) {
-    text += `Multi-Method Detection found ${mlSummary.anomalies_found} anomalous records (${mlSummary.anomaly_rate}% of data) using Z-score, IQR, Isolation Forest, and DBSCAN. `;
+    text += `Multi-Method Detection found ${mlSummary.anomalies_found} anomalous records (${mlSummary.anomaly_rate}% of data). ${formatAnomalyMethodSummary(mlSummary)} `;
     text += `${mlSummary.high_confidence || 0} records flagged with high confidence (≥75% method agreement).\n\n`;
   }
 
@@ -318,7 +331,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
       severity: mlSummary.anomaly_rate > 10 ? 'high' : 'medium',
       confidence: Math.min(1, mlSummary.high_confidence / Math.max(1, mlSummary.anomalies_found)),
       title: `${mlSummary.anomalies_found} anomalous records detected (${mlSummary.anomaly_rate}% of data)`,
-      detail: `4 methods ran in parallel — Z-score flagged ${mlSummary.methods_agreement?.zscore_flagged || 0}, IQR flagged ${mlSummary.methods_agreement?.iqr_flagged || 0}, Isolation Forest flagged ${mlSummary.methods_agreement?.isolation_forest_flagged || 0}, DBSCAN flagged ${mlSummary.methods_agreement?.dbscan_flagged || 0}. ${mlSummary.high_confidence || 0} records confirmed by ≥3 methods.`,
+      detail: `${formatAnomalyMethodSummary(mlSummary)} ${mlSummary.high_confidence || 0} records confirmed by ≥3 methods.`,
       metric: targetCol,
       method: 'Multi-Method ML',
       mlSummary,
