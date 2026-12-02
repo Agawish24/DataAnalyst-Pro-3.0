@@ -47,7 +47,9 @@ const groqChat = (messages) => new Promise((resolve, reject) => {
     let d = ''; res.on('data', c => d += c);
     res.on('end', () => { try { resolve(JSON.parse(d)); } catch { reject(new Error('parse')); } });
   });
-  req.on('error', reject); req.write(body); req.end();
+  req.on('error', reject);
+  req.setTimeout(20000, () => req.destroy(new Error('Groq request timed out after 20 seconds')));
+  req.write(body); req.end();
 });
 
 const buildAlertNarrative = async (wh, rules, ruleResults, datasetName) => {
