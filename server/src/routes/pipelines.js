@@ -109,28 +109,39 @@ router.post('/:id/run', authenticate, async (req, res) => {
         }
 
         const dst = p.destination_config || {};
-        if (dst.dataset_id && rows.length) {
+        if (dst.dataset_id) {
+          const dstDatasetId = Number(dst.dataset_id);
+          if (!Number.isSafeInteger(dstDatasetId) || dstDatasetId <= 0) throw new Error('Invalid destination dataset ID');
+          const destinationTable = quotePgIdentifier('data_' + dstDatasetId);
           // Verify destination dataset ownership
           const dstCheck = await pool.query(
             `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-            [dst.dataset_id, req.user.id, req.user.role]
+            [dstDatasetId, req.user.id, req.user.role]
           );
           if (!dstCheck.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
 
-          const cols = Object.keys(rows[0]);
+          let cols;
+          if (rows.length) cols = Object.keys(rows[0]);
+          else {
+            const schemaResult = await pool.query(
+              "SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name <> 'row_index' ORDER BY ordinal_position",
+              ['data_' + dstDatasetId]
+            );
+            cols = schemaResult.rows.map(row => row.column_name);
+          }
           // Wrap TRUNCATE + batch INSERT in a transaction so destination is never left half-written
           const txClient = await pool.connect();
           try {
             await txClient.query('BEGIN');
-            await txClient.query(`TRUNCATE data_${dst.dataset_id}`);
+            await txClient.query(`TRUNCATE TABLE ${destinationTable}`);
             const batchSize = 500;
             for (let i = 0; i < rows.length; i += batchSize) {
               const batch = rows.slice(i, i + batchSize);
               const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
               const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
-              await txClient.query(`INSERT INTO data_${dst.dataset_id} (${cols.map(c=>quotePgIdentifier(c)).join(',')}) VALUES ${vals}`, params);
+              await txClient.query(`INSERT INTO ${destinationTable} (${cols.map(c=>quotePgIdentifier(c)).join(',')}) VALUES ${vals}`, params);
             }
-            await txClient.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, dst.dataset_id]);
+            await txClient.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, dstDatasetId]);
             await txClient.query('COMMIT');
           } catch (txErr) {
             await txClient.query('ROLLBACK');
