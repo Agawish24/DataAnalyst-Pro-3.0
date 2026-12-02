@@ -111,14 +111,27 @@ def health():
 @app.route('/analytics/regression', methods=['POST'])
 def regression():
     try:
-        body = request.get_json()
-        df = df_from_rows(body.get('data', []))
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+        rows = body.get('data', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
+        df = df_from_rows(rows)
         ok, err = validate_df(df, min_rows=10, required_numeric=1, context='regression')
         if not ok:
             return jsonify({'error': err}), 400
         target = body.get('target')
+        if target is not None and not isinstance(target, str):
+            return jsonify({'error': 'target must be a column name'}), 400
         features = body.get('features', [])
+        if not isinstance(features, list) or any(not isinstance(col, str) for col in features):
+            return jsonify({'error': 'features must be an array of column names'}), 400
+        if len(set(features)) != len(features):
+            return jsonify({'error': 'features must not contain duplicates'}), 400
         model_type = body.get('model', 'linear')
+        if model_type not in ('linear', 'random_forest'):
+            return jsonify({'error': 'model must be linear or random_forest'}), 400
 
         # Auto-select first numeric column when target not provided
         if not target:
@@ -130,20 +143,25 @@ def regression():
         if not features:
             features = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
         else:
-            # Filter user-supplied features: exclude target, keep only existing columns
-            features = [c for c in features if c in df.columns and c != target]
-        if not features:
-            return jsonify({'error': 'No valid feature columns after excluding target'}), 400
+            invalid_features = [col for col in features if col not in df.columns or col == target]
+            if invalid_features:
+                return jsonify({'error': f'Unknown or invalid feature columns: {invalid_features}'}), 400
 
         non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
         if non_numeric_features:
-            return jsonify({'error': 'Regression features must be numeric for this endpoint: ' + ', '.join(non_numeric_features[:10])}), 400
-        if not pd.api.types.is_numeric_dtype(df[target]):
-            return jsonify({'error': 'Regression target must be numeric'}), 400
+            return jsonify({'error': f'Regression currently requires numeric feature columns: {non_numeric_features}'}), 400
 
-        df_clean = df[features + [target]].replace([np.inf, -np.inf], np.nan).dropna()
+        # Coerce target explicitly and exclude missing or infinite values before fitting.
+        df_model = df[features].copy()
+        for col in features:
+            df_model[col] = pd.to_numeric(df_model[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+        target_values = pd.to_numeric(df[target], errors='coerce').replace([np.inf, -np.inf], np.nan)
+        df_model[target] = target_values
+        df_clean = df_model.dropna()
         if len(df_clean) < 10:
-            return jsonify({'error': 'Need at least 10 complete finite rows for regression'}), 400
+            return jsonify({'error': f'Regression requires at least 10 complete finite rows after cleaning; found {len(df_clean)}'}), 400
+        if not features:
+            return jsonify({'error': 'At least one numeric feature column is required'}), 400
         X = df_clean[features]
         y = df_clean[target]
 
@@ -188,49 +206,65 @@ def regression():
 @app.route('/analytics/clustering', methods=['POST'])
 def clustering():
     try:
-        body = request.get_json()
-        df = df_from_rows(body.get('data', []))
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+        rows = body.get('data', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
+        df = df_from_rows(rows)
         ok, err = validate_df(df, min_rows=5, required_numeric=1, context='clustering')
         if not ok:
             return jsonify({'error': err}), 400
         features = body.get('features', [])
-        try:
-            n_clusters = int(body.get('n_clusters', 3))
-        except (TypeError, ValueError):
-            return jsonify({'error': 'n_clusters must be an integer'}), 400
         algorithm = body.get('algorithm', 'kmeans')
-
+        if algorithm not in ('kmeans', 'dbscan'):
+            return jsonify({'error': 'algorithm must be either "kmeans" or "dbscan"'}), 400
         if not features:
             features = list(df.select_dtypes(include=[np.number]).columns)
-        else:
-            features = [c for c in features if c in df.columns]
-        if not features:
-            return jsonify({'error': 'No valid clustering features provided'}), 400
+        if not isinstance(features, list) or not features or any(not isinstance(c, str) for c in features):
+            return jsonify({'error': 'features must be a non-empty list of column names'}), 400
+        if len(set(features)) != len(features):
+            return jsonify({'error': 'features must not contain duplicate columns'}), 400
+        missing_features = [c for c in features if c not in df.columns]
+        if missing_features:
+            return jsonify({'error': f'Unknown feature columns: {missing_features}'}), 400
         non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
         if non_numeric_features:
-            return jsonify({'error': 'Clustering features must be numeric: ' + ', '.join(non_numeric_features[:10])}), 400
+            return jsonify({'error': f'Clustering requires numeric feature columns: {non_numeric_features}'}), 400
 
         df_clean = df[features].replace([np.inf, -np.inf], np.nan).dropna()
-        if len(df_clean) < 5:
-            return jsonify({'error': 'Need at least 5 complete finite rows for clustering'}), 400
-        if algorithm != 'dbscan' and (n_clusters < 1 or n_clusters > len(df_clean)):
-            return jsonify({'error': f'n_clusters must be between 1 and {len(df_clean)}'}), 400
+        if len(df_clean) < 2:
+            return jsonify({'error': 'Clustering requires at least 2 complete finite rows'}), 400
+        if algorithm == 'dbscan' and len(df_clean) > 5000:
+            return jsonify({'error': 'DBSCAN is limited to 5000 complete rows to protect service memory; sample the dataset or use KMeans'}), 400
         scaler = StandardScaler()
         X = scaler.fit_transform(df_clean)
 
         if algorithm == 'dbscan':
             try:
-                eps = float(body.get('eps', 0.5))
-                min_samples = int(body.get('min_samples', 5))
+                raw_eps = body.get('eps', 0.5)
+                raw_min_samples = body.get('min_samples', 5)
+                if isinstance(raw_eps, bool) or isinstance(raw_min_samples, bool) or not (isinstance(raw_min_samples, int) or (isinstance(raw_min_samples, str) and raw_min_samples.strip().isdigit())):
+                    return jsonify({'error': 'DBSCAN eps must be numeric and min_samples must be an integer'}), 400
+                eps = float(raw_eps)
+                min_samples = int(raw_min_samples)
             except (TypeError, ValueError):
                 return jsonify({'error': 'DBSCAN eps must be numeric and min_samples must be an integer'}), 400
             if not np.isfinite(eps) or eps <= 0 or min_samples < 1:
-                return jsonify({'error': 'DBSCAN eps must be finite and positive; min_samples must be at least 1'}), 400
+                return jsonify({'error': 'DBSCAN eps must be finite and greater than 0; min_samples must be at least 1'}), 400
             model = DBSCAN(eps=eps, min_samples=min_samples)
-        elif algorithm == 'kmeans':
-            model = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
         else:
-            return jsonify({'error': 'algorithm must be kmeans or dbscan'}), 400
+            try:
+                raw_clusters = body.get('n_clusters', 3)
+                if isinstance(raw_clusters, bool) or not (isinstance(raw_clusters, int) or (isinstance(raw_clusters, str) and raw_clusters.strip().isdigit())):
+                    raise ValueError('n_clusters must be an integer')
+                n_clusters = int(raw_clusters)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'n_clusters must be an integer'}), 400
+            if n_clusters < 2 or n_clusters > len(df_clean):
+                return jsonify({'error': f'n_clusters must be between 2 and the {len(df_clean)} usable rows'}), 400
+            model = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
 
         labels = model.fit_predict(X)
         df_clean = df_clean.copy()
@@ -254,61 +288,95 @@ def clustering():
 @app.route('/analytics/classification', methods=['POST'])
 def classification():
     try:
-        body = request.get_json() or {}
-        df = df_from_rows(body.get('data', []))
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+        rows = body.get('data', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
+        df = df_from_rows(rows)
         ok, err = validate_df(df, min_rows=10, context='classification')
         if not ok:
             return jsonify({'error': err}), 400
+
         target = body.get('target')
+        if not isinstance(target, str) or not target:
+            return jsonify({'error': 'target must be a column name'}), 400
         features = body.get('features', [])
+        if not isinstance(features, list) or any(not isinstance(col, str) for col in features):
+            return jsonify({'error': 'features must be an array of column names'}), 400
+        if len(set(features)) != len(features):
+            return jsonify({'error': 'features must not contain duplicates'}), 400
         model_type = body.get('model', 'random_forest')
+        if model_type not in ('logistic', 'random_forest'):
+            return jsonify({'error': 'model must be logistic or random_forest'}), 400
 
         if not target or target not in df.columns:
             return jsonify({'error': f'Target column "{target}" not found'}), 400
 
         if not features:
-            features = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
+            features = [c for c in df.columns if c != target]
         else:
-            # Filter user-supplied features: exclude target, keep only existing columns
-            features = [c for c in features if c in df.columns and c != target]
+            invalid_features = [col for col in features if col not in df.columns or col == target]
+            if invalid_features:
+                return jsonify({'error': f'Unknown or invalid feature columns: {invalid_features}'}), 400
         if not features:
             return jsonify({'error': 'No valid feature columns after excluding target'}), 400
 
-        non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
-        if non_numeric_features:
-            return jsonify({'error': 'Classification features must be numeric for this endpoint: ' + ', '.join(non_numeric_features[:10])}), 400
-
-        df_clean = df[features + [target]].replace([np.inf, -np.inf], np.nan).dropna()
+        # Missing predictor values are imputed; only rows without a target are removed.
+        df_clean = df[features + [target]].dropna(subset=[target])
         if len(df_clean) < 10:
-            return jsonify({'error': 'Need at least 10 complete rows for classification'}), 400
+            return jsonify({'error': 'Classification requires at least 10 rows with a target value'}), 400
+
         le = LabelEncoder()
         y = le.fit_transform(df_clean[target].astype(str))
-        X = df_clean[features]
-
-        class_values, class_counts = np.unique(y, return_counts=True)
-        if len(class_values) < 2:
+        class_counts = pd.Series(y).value_counts()
+        n_classes = len(class_counts)
+        if n_classes < 2:
             return jsonify({'error': 'Classification requires at least two target classes'}), 400
-        if class_counts.min() < 2:
-            return jsonify({'error': 'Each target class needs at least two samples for a stratified train/test split'}), 400
-        # Allocate test rows within each class so even rare classes appear
-        # in both partitions (StratifiedShuffleSplit can omit rare classes).
+        if int(class_counts.min()) < 2:
+            return jsonify({'error': 'Each target class needs at least two rows for a stratified split'}), 400
+
+        X = df_clean[features].copy().replace([np.inf, -np.inf], np.nan)
+        features = [col for col in features if X[col].notna().any()]
+        if not features:
+            return jsonify({'error': 'Selected feature columns contain no usable observations'}), 400
+        X = X[features].copy()
+        numeric_cols = [c for c in features if pd.api.types.is_numeric_dtype(X[c])]
+        categorical_cols = [c for c in features if c not in numeric_cols]
+        for col in categorical_cols:
+            X[col] = X[col].map(lambda value: str(value) if pd.notna(value) else np.nan)
+        transformers = []
+        if numeric_cols:
+            numeric_pipeline = Pipeline(steps=[
+                ('imputer', SimpleImputer(strategy='median')),
+                ('scaler', StandardScaler())
+            ])
+            transformers.append(('num', numeric_pipeline, numeric_cols))
+        if categorical_cols:
+            categorical_pipeline = Pipeline(steps=[
+                ('imputer', SimpleImputer(strategy='most_frequent')),
+                ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False, max_categories=50))
+            ])
+            transformers.append(('cat', categorical_pipeline, categorical_cols))
+        preprocessor = ColumnTransformer(transformers=transformers, remainder='drop')
+
+        # Allocate samples within each class so rare classes appear in both sets.
         try:
             train_indices, test_indices = stratified_split_indices(y, test_fraction=0.2, random_state=42)
         except ValueError as split_error:
             return jsonify({'error': str(split_error)}), 400
         X_train, X_test = X.iloc[train_indices], X.iloc[test_indices]
         y_train, y_test = y[train_indices], y[test_indices]
-        scaler = StandardScaler()
-        X_train_s = scaler.fit_transform(X_train)
-        X_test_s = scaler.transform(X_test)
 
         if model_type == 'logistic':
             model = LogisticRegression(random_state=42, max_iter=1000)
         else:
             model = RandomForestClassifier(n_estimators=100, random_state=42)
 
-        model.fit(X_train_s, y_train)
-        y_pred = model.predict(X_test_s)
+        pipeline = Pipeline(steps=[('preprocessor', preprocessor), ('model', model)])
+        pipeline.fit(X_train, y_train)
+        y_pred = pipeline.predict(X_test)
 
         result = {
             'model': model_type,
@@ -317,52 +385,66 @@ def classification():
             'classes': list(le.classes_),
             'accuracy': round(float(accuracy_score(y_test, y_pred)), 4),
             'sample_size': len(df_clean),
+            'train_size': len(X_train),
+            'test_size': len(X_test),
         }
         if hasattr(model, 'feature_importances_'):
-            result['feature_importance'] = dict(zip(features, [round(float(c), 4) for c in model.feature_importances_]))
+            transformed_names = pipeline.named_steps['preprocessor'].get_feature_names_out()
+            result['feature_importance'] = dict(zip(
+                [str(name) for name in transformed_names],
+                [round(float(value), 4) for value in model.feature_importances_]
+            ))
 
         return jsonify(result)
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        logger.exception('classification error')
+        return jsonify({'error': 'Classification failed; check the input data and service logs'}), 500
 
 @app.route('/analytics/forecast', methods=['POST'])
 def forecast():
     try:
-        body = request.get_json()
-        df = df_from_rows(body.get('data', []))
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+        rows = body.get('data', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
+        df = df_from_rows(rows)
         ok, err = validate_df(df, min_rows=4, context='forecast')
         if not ok:
             return jsonify({'error': err}), 400
         value_col = body.get('value_column')
         date_col = body.get('date_column')
-        try:
-            periods = int(body.get('periods', 10))
-        except (TypeError, ValueError):
-            return jsonify({'error': 'Forecast periods must be an integer'}), 400
+        raw_periods = body.get('periods', 10)
+        if isinstance(raw_periods, bool) or not (isinstance(raw_periods, int) or (isinstance(raw_periods, str) and raw_periods.strip().isdigit())):
+            return jsonify({'error': 'periods must be an integer between 1 and 365'}), 400
+        periods = int(raw_periods)
         method = body.get('method', 'exponential')
         if periods < 1 or periods > 365:
-            return jsonify({'error': 'Forecast periods must be between 1 and 365'}), 400
-        if method not in ('arima', 'exponential'):
-            return jsonify({'error': 'Forecast method must be arima or exponential'}), 400
+            return jsonify({'error': 'periods must be between 1 and 365'}), 400
+        if method not in ('exponential', 'arima'):
+            return jsonify({'error': 'method must be either "exponential" or "arima"'}), 400
 
         if not value_col or value_col not in df.columns:
             return jsonify({'error': f'Value column "{value_col}" not found'}), 400
-
-        # Sort by date column if provided, otherwise use input order.
-        if date_col and date_col not in df.columns:
+        if date_col is not None and date_col not in df.columns:
             return jsonify({'error': f'Date column "{date_col}" not found'}), 400
-        if date_col and date_col in df.columns:
+
+        # Sort by date column if provided, otherwise use input order
+        if date_col:
             df_sorted = df.copy()
             df_sorted['_date_parsed'] = pd.to_datetime(df_sorted[date_col], errors='coerce')
             df_sorted['_val_parsed'] = pd.to_numeric(df_sorted[value_col], errors='coerce')
-            # Treat infinities as invalid observations and keep date/value pairs aligned.
-            df_sorted['_val_parsed'] = df_sorted['_val_parsed'].replace([np.inf, -np.inf], np.nan)
+            # Drop rows where EITHER date or value is missing — keep them paired
             df_sorted = df_sorted.dropna(subset=['_date_parsed', '_val_parsed'])
+            df_sorted = df_sorted.sort_values('_date_parsed')
+            df_sorted = df_sorted.replace([np.inf, -np.inf], np.nan).dropna(subset=['_date_parsed', '_val_parsed'])
             df_sorted = df_sorted.sort_values('_date_parsed')
             series = df_sorted['_val_parsed'].reset_index(drop=True)
             date_index = df_sorted['_date_parsed'].reset_index(drop=True)
         else:
-            series = pd.to_numeric(df[value_col], errors='coerce').replace([np.inf, -np.inf], np.nan).dropna()
+            numeric_values = pd.to_numeric(df[value_col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+            series = numeric_values.dropna().reset_index(drop=True)
             date_index = None
         if len(series) < 4:
             return jsonify({'error': 'Need at least 4 data points for forecasting'}), 400
@@ -378,7 +460,14 @@ def forecast():
             forecast_vals = fitted.forecast(periods)
             conf_int = None
 
-        historical = [{'index': int(i), 'value': float(v), 'date': str(date_index.iloc[i]) if date_index is not None else None} for i, v in enumerate(series.values[-50:])]
+        history_values = series.values[-50:]
+        history_dates = date_index.iloc[-50:].tolist() if date_index is not None else [None] * len(history_values)
+        history_start = len(series) - len(history_values)
+        historical = [
+            {'index': int(history_start + i), 'value': float(value),
+             'date': str(history_dates[i]) if history_dates[i] is not None else None}
+            for i, value in enumerate(history_values)
+        ]
         forecast_list = [{'index': int(len(series) + i), 'value': round(float(v), 4)} for i, v in enumerate(forecast_vals)]
 
         return jsonify({
@@ -395,17 +484,33 @@ def forecast():
 @app.route('/analytics/outliers', methods=['POST'])
 def outliers():
     try:
-        body = request.get_json()
-        df = df_from_rows(body.get('data', []))
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+        rows = body.get('data', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
+        df = df_from_rows(rows)
         ok, err = validate_df(df, min_rows=5, required_numeric=1, context='outlier_detection')
         if not ok:
             return jsonify({'error': err}), 400
         features = body.get('features', [])
-
         if not features:
             features = list(df.select_dtypes(include=[np.number]).columns)
+        if not isinstance(features, list) or not features or any(not isinstance(c, str) for c in features):
+            return jsonify({'error': 'features must be a non-empty list of column names'}), 400
+        if len(set(features)) != len(features):
+            return jsonify({'error': 'features must not contain duplicate columns'}), 400
+        missing_features = [c for c in features if c not in df.columns]
+        if missing_features:
+            return jsonify({'error': f'Unknown feature columns: {missing_features}'}), 400
+        non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric_features:
+            return jsonify({'error': f'Outlier detection requires numeric feature columns: {non_numeric_features}'}), 400
 
-        df_clean = df[features].dropna()
+        df_clean = df[features].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 5:
+            return jsonify({'error': 'Outlier detection requires at least 5 complete finite rows'}), 400
         scaler = StandardScaler()
         X = scaler.fit_transform(df_clean)
 
@@ -438,48 +543,85 @@ def monte_carlo():
              baseline comparison, and distribution preview curves.
     """
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         variables = data.get('variables', [])
-        iterations = int(data.get('iterations', 10000))
-        iterations = max(100, min(iterations, 100000))  # constrain to positive minimum
+        if not isinstance(variables, list) or not variables or len(variables) > 100:
+            return jsonify({'error': 'variables must be a non-empty list containing at most 100 variables'}), 400
+        raw_iterations = data.get('iterations', 10000)
+        if isinstance(raw_iterations, bool) or not (isinstance(raw_iterations, int) or (isinstance(raw_iterations, str) and raw_iterations.strip().isdigit())):
+            return jsonify({'error': 'iterations must be an integer between 100 and 100000'}), 400
+        iterations = int(raw_iterations)
+        if iterations < 100 or iterations > 100000:
+            return jsonify({'error': 'iterations must be between 100 and 100000'}), 400
+        if iterations * len(variables) > 5000000:
+            return jsonify({'error': 'Simulation exceeds the 5,000,000 variable-sample limit; reduce iterations or variables'}), 400
         baseline_raw = data.get('baseline_value', None)
         baseline_provided = baseline_raw is not None
-        baseline_value = float(baseline_raw) if baseline_provided else 0.0
+        try:
+            if isinstance(baseline_raw, bool):
+                raise ValueError('boolean baseline is invalid')
+            baseline_value = float(baseline_raw) if baseline_provided else 0.0
+        except (TypeError, ValueError):
+            return jsonify({'error': 'baseline_value must be numeric'}), 400
+        if not np.isfinite(baseline_value):
+            return jsonify({'error': 'baseline_value must be finite'}), 400
 
-        np.random.seed(42)
+        rng = np.random.default_rng(42)
         PERCENTILES = [1, 5, 10, 25, 50, 75, 90, 95, 99]
 
         # ── Validate variable names are unique ────────────────────────────
+        if any(not isinstance(var, dict) for var in variables):
+            return jsonify({'error': 'Each variable must be an object'}), 400
         var_names = [var.get('name', f'var_{i}') for i, var in enumerate(variables)]
+        if any(not isinstance(name, str) or not name.strip() for name in var_names):
+            return jsonify({'error': 'Each variable must have a non-empty name'}), 400
         if len(var_names) != len(set(var_names)):
             return jsonify({'error': 'Duplicate variable names detected — each variable must have a unique name'}), 400
 
         # ── Sample each variable across all iterations ────────────────────
         var_samples = {}  # name → array of N samples
         for i, var in enumerate(variables):
-            name   = var_names[i]
-            dist   = var.get('distribution', 'normal')
-            base   = float(var.get('baseValue', 1))
-            unc    = float(var.get('uncertainty', 0.1))
-            lo     = float(var.get('min', base * (1 - unc)))
-            hi     = float(var.get('max', base * (1 + unc)))
+            name = var_names[i]
+            dist = var.get('distribution', 'normal')
+            if dist not in ('normal', 'uniform', 'triangular', 'lognormal'):
+                return jsonify({'error': f'Unsupported distribution for {name}: {dist}'}), 400
+            try:
+                base = float(var.get('baseValue', 1))
+                unc = float(var.get('uncertainty', 0.1))
+                weight = float(var.get('weight', 1))
+                default_lo, default_hi = sorted([base * (1 - unc), base * (1 + unc)])
+                lo = float(var.get('min', default_lo))
+                hi = float(var.get('max', default_hi))
+                sigma_ln = float(var.get('sigma', 0.3))
+            except (TypeError, ValueError):
+                return jsonify({'error': f'Variable {name} contains a non-numeric parameter'}), 400
+            numeric_params = [base, unc, weight, lo, hi, sigma_ln]
+            if not all(np.isfinite(value) for value in numeric_params):
+                return jsonify({'error': f'Variable {name} parameters must all be finite'}), 400
+            if unc < 0 or lo > hi or (dist == 'triangular' and not lo <= base <= hi):
+                return jsonify({'error': f'Variable {name} has invalid uncertainty or min/base/max bounds'}), 400
+            if dist == 'lognormal' and sigma_ln <= 0:
+                return jsonify({'error': f'Variable {name} sigma must be greater than 0'}), 400
 
             if dist == 'normal':
-                sigma = base * unc if unc <= 1 else unc
-                samples = np.random.normal(base, max(sigma, 1e-9), iterations)
+                sigma = abs(base) * unc if unc <= 1 else unc
+                samples = rng.normal(base, max(sigma, 1e-9), iterations)
             elif dist == 'uniform':
-                samples = np.random.uniform(lo, hi, iterations)
+                samples = rng.uniform(lo, hi, iterations)
             elif dist == 'triangular':
-                samples = np.random.triangular(lo, base, hi, iterations)
+                samples = rng.triangular(lo, base, hi, iterations)
             elif dist == 'lognormal':
-                sigma_ln = float(var.get('sigma', 0.3))
                 mu_ln = np.log(max(abs(base), 1e-9))
-                samples = np.random.lognormal(mu_ln, sigma_ln, iterations)
+                samples = rng.lognormal(mu_ln, sigma_ln, iterations)
                 if base < 0:
                     samples = -samples  # preserve sign for negative base
             else:
                 samples = np.full(iterations, base)
 
+            if not np.isfinite(samples).all():
+                return jsonify({'error': f'Variable {name} produced non-finite samples; reduce its parameters'}), 400
             var_samples[name] = samples
 
         # ── Composite result = weighted sum across variables ──────────────
@@ -491,6 +633,8 @@ def monte_carlo():
                 composite += var_samples[name] * weight
 
         composite_arr = composite
+        if not np.isfinite(composite_arr).all():
+            return jsonify({'error': 'Composite simulation produced non-finite values; reduce variable magnitudes or weights'}), 400
 
         # ── Histogram (50 bins) ───────────────────────────────────────────
         hist_counts, hist_edges = np.histogram(composite_arr, bins=50)
@@ -571,21 +715,38 @@ def monte_carlo():
 def prophet_forecast():
     try:
         from prophet import Prophet
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = data.get('rows', [])
         date_col = data.get('date_col')
         value_col = data.get('value_col')
-        periods = int(data.get('periods', 30))
+        raw_periods = data.get('periods', 30)
+        if isinstance(raw_periods, bool) or not (isinstance(raw_periods, int) or (isinstance(raw_periods, str) and raw_periods.strip().isdigit())):
+            return jsonify({'error': 'periods must be an integer between 1 and 3650'}), 400
+        periods = int(raw_periods)
         freq = data.get('freq', 'D')
 
-        if not rows or not date_col or not value_col:
-            return jsonify({'error': 'rows, date_col, value_col required'}), 400
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows) or not isinstance(date_col, str) or not date_col or not isinstance(value_col, str) or not value_col:
+            return jsonify({'error': 'rows, date_col, and value_col are required'}), 400
+        if periods < 1 or periods > 3650:
+            return jsonify({'error': 'periods must be between 1 and 3650'}), 400
+        if not isinstance(freq, str) or not freq.strip():
+            return jsonify({'error': 'freq must be a valid pandas frequency string'}), 400
 
         df = pd.DataFrame(rows)
+        missing_columns = [column for column in (date_col, value_col) if column not in df.columns]
+        if missing_columns:
+            return jsonify({'error': f'Unknown forecast columns: {missing_columns}'}), 400
         df = df[[date_col, value_col]].rename(columns={date_col: 'ds', value_col: 'y'})
         df['ds'] = pd.to_datetime(df['ds'], errors='coerce')
         df['y'] = pd.to_numeric(df['y'], errors='coerce')
-        df = df.dropna()
+        df['y'] = df['y'].replace([np.inf, -np.inf], np.nan)
+        df = df.dropna().sort_values('ds').reset_index(drop=True)
+        try:
+            pd.tseries.frequencies.to_offset(freq)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'freq must be a valid pandas frequency string'}), 400
 
         if len(df) < 10:
             return jsonify({'error': 'Need at least 10 data points for forecasting'}), 400
@@ -615,11 +776,22 @@ def prophet_forecast():
 @app.route('/prescriptive', methods=['POST'])
 def prescriptive():
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = data.get('rows', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must be a non-empty array of objects'}), 400
         target_col = data.get('target_col')
         optimize_for = data.get('optimize_for', 'maximize')
         feature_cols = data.get('feature_cols', [])
+        if not isinstance(feature_cols, list) or any(not isinstance(col, str) for col in feature_cols):
+            return jsonify({'error': 'feature_cols must be an array of column names'}), 400
+        if len(set(feature_cols)) != len(feature_cols):
+            return jsonify({'error': 'feature_cols must not contain duplicates'}), 400
+
+        if optimize_for not in ('maximize', 'minimize'):
+            return jsonify({'error': 'optimize_for must be either "maximize" or "minimize"'}), 400
 
         if not rows:
             return jsonify({'error': 'rows required'}), 400
@@ -641,7 +813,7 @@ def prescriptive():
             return jsonify({'error': f'Column {target_col} not found'}), 400
 
         # Coerce target to numeric — give a clear error if it's a text column
-        df[target_col] = pd.to_numeric(df[target_col], errors='coerce')
+        df[target_col] = pd.to_numeric(df[target_col], errors='coerce').replace([np.inf, -np.inf], np.nan)
         if df[target_col].isna().all():
             return jsonify({
                 'error': f'"{target_col}" is a text column and cannot be optimized. '
@@ -652,14 +824,15 @@ def prescriptive():
 
         # Keep only user-selected columns that actually exist AND are numeric
         if feature_cols:
-            # Try coercing user-selected cols; keep ones that become numeric
+            unknown_features = [col for col in feature_cols if col not in df.columns or col == target_col]
+            if unknown_features:
+                return jsonify({'error': f'Unknown or invalid feature columns: {unknown_features}'}), 400
             coerced = []
-            for c in feature_cols:
-                if c in df.columns and c != target_col:
-                    df[c] = pd.to_numeric(df[c], errors='coerce')
-                    if not df[c].isna().all():
-                        coerced.append(c)
-            feature_cols = coerced if coerced else numeric_cols[:8]
+            for col in feature_cols:
+                df[col] = pd.to_numeric(df[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+                if not df[col].isna().all():
+                    coerced.append(col)
+            feature_cols = coerced
         else:
             feature_cols = numeric_cols[:8]
 
@@ -667,7 +840,7 @@ def prescriptive():
             return jsonify({'error': 'No usable numeric feature columns found. '
                                      'Your dataset needs at least one numeric column besides the target.'}), 400
 
-        df_clean = df[feature_cols + [target_col]].dropna()
+        df_clean = df[feature_cols + [target_col]].replace([np.inf, -np.inf], np.nan).dropna()
         if len(df_clean) < 10:
             return jsonify({'error': 'Insufficient data after cleaning (need ≥ 10 rows with non-null numeric values)'}), 400
 
@@ -738,8 +911,12 @@ def prescriptive():
 @app.route('/root-cause', methods=['POST'])
 def root_cause():
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = data.get('rows', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must be a non-empty array of objects'}), 400
         target_col = data.get('target_col')
         segment_col = data.get('segment_col')
 
@@ -761,9 +938,14 @@ def root_cause():
 
         if target_col not in df.columns:
             return jsonify({'error': f'Column {target_col} not found'}), 400
+        if segment_col is not None and segment_col not in df.columns:
+            return jsonify({'error': f'Segment column {segment_col} not found'}), 400
 
         numeric_cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target_col]
-        y = pd.to_numeric(df[target_col], errors='coerce').dropna()
+        target_values = pd.to_numeric(df[target_col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+        y = target_values.dropna()
+        if len(y) < 2:
+            return jsonify({'error': 'Root-cause analysis requires at least 2 finite target observations'}), 400
 
         q1, q3 = y.quantile(0.25), y.quantile(0.75)
         iqr = q3 - q1
@@ -831,12 +1013,29 @@ def automl():
         from sklearn.model_selection import cross_val_score, KFold, StratifiedKFold
         from sklearn.preprocessing import LabelEncoder, StandardScaler
 
-        body = request.get_json()
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         data = body.get('data', [])
+        if not isinstance(data, list) or not data or any(not isinstance(row, dict) for row in data):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
         target_col = body.get('target_col')
+        if not isinstance(target_col, str) or not target_col:
+            return jsonify({'error': 'target_col must be a column name'}), 400
         feature_cols = body.get('feature_cols', [])
+        if not isinstance(feature_cols, list) or any(not isinstance(col, str) for col in feature_cols):
+            return jsonify({'error': 'feature_cols must be an array of column names'}), 400
+        if len(set(feature_cols)) != len(feature_cols):
+            return jsonify({'error': 'feature_cols must not contain duplicates'}), 400
         task_type = body.get('task_type', 'classification')
-        max_workers = int(body.get('max_workers', 1))  # Limit CPU usage
+        try:
+            max_workers = int(body.get('max_workers', 1))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'max_workers must be an integer between 1 and 4'}), 400
+        if max_workers < 1 or max_workers > 4:
+            return jsonify({'error': 'max_workers must be between 1 and 4'}), 400
+        if task_type not in ('classification', 'regression'):
+            return jsonify({'error': 'task_type must be either "classification" or "regression"'}), 400
 
         df = df_from_rows(data)
         if target_col not in df.columns:
@@ -847,12 +1046,17 @@ def automl():
         if not feature_cols:
             feature_cols = all_feature_cols
         else:
-            feature_cols = [c for c in feature_cols if c in all_feature_cols and c in df.columns]
+            unknown_features = [col for col in feature_cols if col not in all_feature_cols]
+            if unknown_features:
+                return jsonify({'error': f'Unknown or invalid feature columns: {unknown_features}'}), 400
 
         if not feature_cols:
             return jsonify({'error': 'No valid feature columns provided'}), 400
 
-        df_clean = df[feature_cols + [target_col]].replace([np.inf, -np.inf], np.nan).dropna()
+        # Drop rows with missing targets, but keep missing predictors for the
+        # fold-local imputers below. Dropping all nulls here bypassed imputation.
+        df_clean = df[feature_cols + [target_col]].replace([np.inf, -np.inf], np.nan)
+        df_clean = df_clean.loc[df_clean[target_col].notna()].copy()
         if len(df_clean) < 20:
             return jsonify({'error': 'Need at least 20 rows for AutoML'}), 400
 
@@ -890,13 +1094,15 @@ def automl():
                 cv_folds = max(2, min_class_count)
             scoring = 'accuracy'
         else:
-            y_numeric = pd.to_numeric(y, errors='coerce')
-            valid_target = y_numeric.notna() & np.isfinite(y_numeric.to_numpy(dtype=float))
-            if int(valid_target.sum()) < 20:
-                return jsonify({'error': 'Regression AutoML requires at least 20 finite numeric target values'}), 400
-            X = X.loc[valid_target].copy()
-            df_clean = df_clean.loc[valid_target].copy()
-            y_enc = y_numeric.loc[valid_target].to_numpy(dtype=float)
+            y_numeric = pd.to_numeric(y, errors='coerce').replace([np.inf, -np.inf], np.nan)
+            valid_target = y_numeric.notna()
+            if not valid_target.all():
+                df_clean = df_clean.loc[valid_target].copy()
+                X = X.loc[valid_target].copy()
+                y_numeric = y_numeric.loc[valid_target]
+            if len(y_numeric) < 20:
+                return jsonify({'error': 'Regression AutoML requires at least 20 finite numeric target observations'}), 400
+            y_enc = y_numeric.to_numpy(dtype=float)
             cv_folds = max(2, min(5, len(df_clean) // 10))
             scoring = 'r2'
 
@@ -928,9 +1134,8 @@ def automl():
         except ImportError:
             pass
 
-        # Integer cv defaults to non-shuffled folds in scikit-learn. That can
-        # produce misleading scores when uploaded rows are ordered by time,
-        # class, or source. Use reproducible shuffled folds instead.
+        # Use reproducible shuffled folds so row ordering (e.g. grouped
+        # classes or chronological uploads) does not distort validation scores.
         if task_type == 'classification':
             cv_splitter = StratifiedKFold(n_splits=cv_folds, shuffle=True, random_state=42)
         else:
@@ -1024,15 +1229,29 @@ def automl():
 @app.route('/anomaly-stream', methods=['POST'])
 def anomaly_stream():
     try:
-        body = request.get_json()
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         data = body.get('data', [])
-        threshold = float(body.get('threshold', 2.5))
-        window = int(body.get('window', 10))
+        try:
+            threshold = float(body.get('threshold', 2.5))
+            window = int(body.get('window', 10))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'threshold must be numeric and window must be an integer'}), 400
 
         if not data:
             return jsonify({'error': 'data array required'}), 400
+        if not np.isfinite(threshold) or threshold <= 0:
+            return jsonify({'error': 'threshold must be finite and greater than 0'}), 400
+        if window < 2:
+            return jsonify({'error': 'window must be at least 2'}), 400
 
-        series = np.array([float(x) for x in data], dtype=float)
+        try:
+            series = np.asarray(data, dtype=float)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'data must contain only numeric observations'}), 400
+        if series.ndim != 1 or len(series) < 2 or not np.isfinite(series).all():
+            return jsonify({'error': 'data must contain at least 2 finite numeric observations'}), 400
         anomalies = []
         scores = []
 
@@ -1040,7 +1259,8 @@ def anomaly_stream():
             # Use previous window only (exclude current observation from baseline)
             start = max(0, i - window)
             window_data = series[start:i]  # Exclude current observation
-            if len(window_data) == 0:
+            min_baseline = min(3, window)
+            if len(window_data) < min_baseline:
                 scores.append(0.0)
                 continue
             mean = float(np.mean(window_data))
@@ -1072,21 +1292,43 @@ def anomaly_stream():
 @app.route('/geo-cluster', methods=['POST'])
 def geo_cluster():
     try:
-        body = request.get_json()
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         points = body.get('points', [])
-        n_clusters = int(body.get('n_clusters', 5))
         algorithm = body.get('algorithm', 'kmeans')
 
-        if not points:
-            return jsonify({'error': 'points array required'}), 400
-
-        coords = np.array([[p['lat'], p['lng']] for p in points], dtype=float)
+        if not isinstance(points, list) or len(points) < 2 or any(not isinstance(point, dict) for point in points):
+            return jsonify({'error': 'points must contain at least 2 coordinate objects'}), 400
+        if algorithm not in ('kmeans', 'dbscan'):
+            return jsonify({'error': 'algorithm must be either "kmeans" or "dbscan"'}), 400
+        try:
+            coords = np.asarray([[p['lat'], p['lng']] for p in points], dtype=float)
+        except (KeyError, TypeError, ValueError, IndexError):
+            return jsonify({'error': 'Each point must contain numeric lat and lng values'}), 400
+        if coords.shape != (len(points), 2) or not np.isfinite(coords).all():
+            return jsonify({'error': 'Coordinates must be finite latitude/longitude pairs'}), 400
+        if ((coords[:, 0] < -90) | (coords[:, 0] > 90)).any() or ((coords[:, 1] < -180) | (coords[:, 1] > 180)).any():
+            return jsonify({'error': 'Latitude must be between -90 and 90 and longitude between -180 and 180'}), 400
 
         if algorithm == 'dbscan':
-            eps = float(body.get('eps', 0.5))
+            if len(coords) > 5000:
+                return jsonify({'error': 'DBSCAN is limited to 5000 points to protect service memory'}), 400
+            try:
+                eps = float(body.get('eps', 0.5))
+            except (TypeError, ValueError):
+                return jsonify({'error': 'DBSCAN eps must be numeric'}), 400
+            if not np.isfinite(eps) or eps <= 0:
+                return jsonify({'error': 'DBSCAN eps must be finite and greater than 0'}), 400
             model = DBSCAN(eps=eps, min_samples=3)
         else:
-            model = KMeans(n_clusters=min(n_clusters, len(coords)), random_state=42, n_init=10)
+            try:
+                n_clusters = int(body.get('n_clusters', 5))
+            except (TypeError, ValueError):
+                return jsonify({'error': 'n_clusters must be an integer'}), 400
+            if n_clusters < 2 or n_clusters > len(coords):
+                return jsonify({'error': f'n_clusters must be between 2 and {len(coords)}'}), 400
+            model = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
 
         labels = model.fit_predict(coords)
         unique_labels, counts = np.unique(labels, return_counts=True)
@@ -1127,13 +1369,23 @@ def geo_cluster():
 @app.route('/pivot-compute', methods=['POST'])
 def pivot_compute():
     try:
-        body = request.get_json()
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         data = body.get('data', [])
+        if not isinstance(data, list) or not data or any(not isinstance(row, dict) for row in data):
+            return jsonify({'error': 'data must be a non-empty array of objects'}), 400
         row_fields = body.get('rows', [])
         col_fields = body.get('cols', [])
         value_field = body.get('value')
+        if not isinstance(value_field, str) or not value_field:
+            return jsonify({'error': 'value must be a column name'}), 400
         agg = body.get('agg', 'sum')
 
+        if not isinstance(row_fields, list) or not isinstance(col_fields, list) or any(not isinstance(col, str) for col in row_fields + col_fields):
+            return jsonify({'error': 'rows and cols must be lists of column names'}), 400
+        if not isinstance(agg, str) or agg not in ('sum', 'mean', 'count', 'min', 'max', 'median'):
+            return jsonify({'error': 'agg must be one of: sum, mean, count, min, max, median'}), 400
         if not data or not value_field:
             return jsonify({'error': 'data and value field required'}), 400
 
@@ -1145,26 +1397,38 @@ def pivot_compute():
         if not group_fields:
             group_fields = [df.columns[0]]
 
-        valid_cols = [c for c in group_fields if c in df.columns]
+        if any(not isinstance(c, str) or c not in df.columns for c in group_fields):
+            return jsonify({'error': 'One or more grouping columns do not exist in the data'}), 400
+        valid_cols = list(dict.fromkeys(group_fields))
         if not valid_cols:
             return jsonify({'error': 'No valid grouping columns found'}), 400
 
-        agg_map = {'sum': 'sum', 'mean': 'mean', 'count': 'count', 'min': 'min', 'max': 'max', 'median': 'median'}
-        agg_fn = agg_map.get(agg, 'sum')
+        df = df.copy()
+        if agg != 'count':
+            values = pd.to_numeric(df[value_field], errors='coerce').replace([np.inf, -np.inf], np.nan)
+            if values.notna().sum() == 0:
+                return jsonify({'error': f'Value column "{value_field}" must contain numeric values for {agg} aggregation'}), 400
+            df[value_field] = values
+        agg_fn = agg
 
-        grouped = df.groupby(valid_cols)[value_field].agg(agg_fn).reset_index()
+        value_aggregator = (lambda values: values.sum(min_count=1)) if agg_fn == 'sum' else agg_fn
+        grouped = df.groupby(valid_cols, dropna=False)[value_field].agg(value_aggregator).reset_index()
 
         result_rows = []
         for _, row in grouped.iterrows():
             r = {}
             for c in valid_cols:
                 val = row[c]
-                r[c] = val if not (hasattr(val, 'item') and callable(val.item)) else val.item()
+                if pd.isna(val):
+                r[c] = None
+            else:
+                r[c] = val.item() if hasattr(val, 'item') and callable(val.item) else val
             val = row[value_field]
-            r[value_field] = round(float(val), 4) if not np.isnan(float(val)) else 0
+            r[value_field] = round(float(val), 4) if pd.notna(val) and np.isfinite(float(val)) else None
             result_rows.append(r)
 
-        total = float(df[value_field].agg(agg_fn)) if agg_fn != 'count' else float(df[value_field].count())
+        total_raw = float(df[value_field].sum(min_count=1)) if agg_fn == 'sum' else (float(df[value_field].agg(agg_fn)) if agg_fn != 'count' else float(df[value_field].count()))
+        total = round(total_raw, 4) if np.isfinite(total_raw) else None
 
         return jsonify({
             'rows': result_rows,
@@ -1187,40 +1451,56 @@ def anomaly_multi_method():
     chart-ready series for each numeric column, and column-level summaries.
     """
     try:
-        body = request.get_json() or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = body.get('rows', [])
         columns = body.get('columns', [])  # specific columns to analyze, or all numeric
         target_col = body.get('target_col')  # primary column for time-series chart
-        if not isinstance(rows, list) or len(rows) < 2:
-            return jsonify({'error': 'rows must contain at least 2 observations'}), 400
-        if columns and (not isinstance(columns, list) or any(not isinstance(c, str) for c in columns)):
+        if not isinstance(rows, list) or len(rows) < 2 or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must contain at least 2 objects'}), 400
+        if not isinstance(columns, list) or any(not isinstance(col, str) for col in columns):
             return jsonify({'error': 'columns must be an array of column names'}), 400
+        if len(set(columns)) != len(columns):
+            return jsonify({'error': 'columns must not contain duplicates'}), 400
+        if target_col is not None and not isinstance(target_col, str):
+            return jsonify({'error': 'target_col must be a column name'}), 400
         try:
             zscore_threshold = float(body.get('zscore_threshold', 3.0))
             contamination = float(body.get('contamination', 0.05))
         except (TypeError, ValueError):
-            return jsonify({'error': 'Anomaly thresholds must be numeric'}), 400
+            return jsonify({'error': 'zscore_threshold and contamination must be numeric'}), 400
+
         if not np.isfinite(zscore_threshold) or zscore_threshold <= 0:
-            return jsonify({'error': 'zscore_threshold must be finite and greater than zero'}), 400
-        if not np.isfinite(contamination) or not 0 < contamination <= 0.5:
-            return jsonify({'error': 'contamination must be greater than zero and at most 0.5'}), 400
-
-        if not rows:
-            return jsonify({'error': 'rows array required'}), 400
-
+            return jsonify({'error': 'zscore_threshold must be finite and greater than 0'}), 400
+        if not np.isfinite(contamination) or not (0 < contamination <= 0.5):
+            return jsonify({'error': 'contamination must be greater than 0 and at most 0.5'}), 400
         df = df_from_rows(rows)
 
         if columns:
-            numeric_cols = [c for c in columns if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+            if not isinstance(columns, list) or any(not isinstance(c, str) or c not in df.columns for c in columns):
+                return jsonify({'error': 'columns must be a list of existing column names'}), 400
+            numeric_cols = [c for c in columns if pd.api.types.is_numeric_dtype(df[c])]
         else:
             numeric_cols = list(df.select_dtypes(include=[np.number]).columns)
 
         if not numeric_cols:
             return jsonify({'error': 'No numeric columns found for anomaly detection'}), 400
+        if target_col is not None and target_col not in numeric_cols:
+            return jsonify({'error': 'target_col must identify one of the selected numeric columns'}), 400
 
-        # Cap for performance and normalize non-finite numeric values as missing.
+        # Cap for performance, then replace non-finite values with per-column medians.
         df = df.head(5000).copy()
-        df[numeric_cols] = df[numeric_cols].replace([np.inf, -np.inf], np.nan)
+        usable_numeric_cols = []
+        for col in numeric_cols:
+            values = pd.to_numeric(df[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+            if values.notna().sum() == 0:
+                continue
+            df[col] = values.fillna(values.median())
+            usable_numeric_cols.append(col)
+        numeric_cols = usable_numeric_cols
+        if not numeric_cols:
+            return jsonify({'error': 'Selected columns contain no finite numeric observations'}), 400
         n = len(df)
 
         # ── Method 1: Z-score ─────────────────────────────────────────────────
@@ -1283,9 +1563,8 @@ def anomaly_multi_method():
         dbscan_skip_reason = None
         dbscan_eps_used = None
         dbscan_min_samples_used = None
-        # DBSCAN can require quadratic neighborhood memory in dense/high-dimensional
-        # data. Keep the exact algorithm for smaller datasets; skip it explicitly
-        # above this bound rather than risking worker memory exhaustion.
+        # DBSCAN may require quadratic neighborhood memory. Skip it for large
+        # datasets while retaining the other anomaly methods.
         DBSCAN_MAX_ROWS = 2000
         if n > DBSCAN_MAX_ROWS:
             dbscan_skip_reason = f'DBSCAN skipped above {DBSCAN_MAX_ROWS} rows to protect service resources; other methods still ran.'
@@ -1415,12 +1694,20 @@ def anomaly_multi_method():
 @app.route('/check-syntax', methods=['POST'])
 def check_syntax():
     try:
-        from checker import run_checks
-        body = request.get_json() or {}
+        from checker import run_checks, MAX_PAYLOAD_BYTES
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         language = body.get('language', 'sql')
         code = body.get('code', '')
-        if not code:
-            return jsonify({'errors': [], 'count': 0})
+        if not isinstance(language, str) or language.strip().lower() not in ('sql', 'python', 'py', 'r'):
+            return jsonify({'error': 'language must be one of: sql, python, r'}), 400
+        if not isinstance(code, str):
+            return jsonify({'error': 'code must be a string'}), 400
+        if len(code.encode('utf-8')) > MAX_PAYLOAD_BYTES:
+            return jsonify({'error': 'Code exceeds 100 KB limit'}), 413
+        if not code.strip():
+            return jsonify({'errors': [], 'count': 0, 'language': language.strip().lower()})
         errors = run_checks(language, code)
         return jsonify({'errors': errors, 'count': len(errors), 'language': language})
     except Exception as e:
@@ -1441,10 +1728,20 @@ def explain():
         from sklearn.impute import SimpleImputer
         from sklearn.preprocessing import OneHotEncoder
         from sklearn.base import clone
-        body = request.get_json() or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = body.get('rows', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must be a non-empty array of objects'}), 400
         target_col = body.get('target_col', '')
+        if not isinstance(target_col, str) or not target_col:
+            return jsonify({'error': 'target_col must be a column name'}), 400
         feature_cols = body.get('feature_cols', [])
+        if not isinstance(feature_cols, list) or any(not isinstance(col, str) for col in feature_cols):
+            return jsonify({'error': 'feature_cols must be an array of column names'}), 400
+        if len(set(feature_cols)) != len(feature_cols):
+            return jsonify({'error': 'feature_cols must not contain duplicates'}), 400
         task_type = body.get('task_type', 'auto')
 
         df = pd.DataFrame(rows)
@@ -1454,14 +1751,17 @@ def explain():
         if target_col not in df.columns:
             return jsonify({'error': f'Target column "{target_col}" not found'}), 400
 
-        df = df.dropna(subset=[target_col])
+        df = df.dropna(subset=[target_col]).copy()
         if not feature_cols:
             feature_cols = [c for c in df.columns if c != target_col]
-        # Never allow the target into its own predictors, even if a caller
-        # explicitly includes it in feature_cols (target leakage).
-        feature_cols = [c for c in feature_cols if c in df.columns and c != target_col]
+        else:
+            unknown_features = [col for col in feature_cols if col not in df.columns or col == target_col]
+            if unknown_features:
+                return jsonify({'error': f'Unknown or invalid feature columns: {unknown_features}'}), 400
         if not feature_cols:
             return jsonify({'error': 'Need at least one feature column beyond target column'}), 400
+        if task_type not in ('auto', 'classification', 'regression'):
+            return jsonify({'error': 'task_type must be auto, classification, or regression'}), 400
 
         X = df[feature_cols].copy()
         y = df[target_col].copy()
@@ -1486,14 +1786,12 @@ def explain():
             numeric_mask = y_numeric.notna() & np.isfinite(y_numeric.to_numpy(dtype=float))
             numeric_ratio = float(numeric_mask.mean()) if len(y_numeric) else 0.0
             task_type = 'classification' if (unique_vals <= 10 or numeric_ratio < 0.8) else 'regression'
-        if task_type not in ('classification', 'regression'):
-            return jsonify({'error': 'task_type must be classification, regression, or auto'}), 400
 
         if task_type == 'classification':
             le_y = LabelEncoder()
             y_enc = le_y.fit_transform(y.astype(str))
             if len(np.unique(y_enc)) < 2:
-                return jsonify({'error': 'Classification explanation requires at least two target classes'}), 400
+                return jsonify({'error': 'Classification requires at least two target classes'}), 400
             model_estimator = RandomForestClassifier(n_estimators=80, random_state=42)
         else:
             y_numeric = pd.to_numeric(y, errors='coerce')
@@ -1545,19 +1843,14 @@ def explain():
         # and disclosed as such — results are less reliable.
         perm_on_held_out = len(X) > 50
         if perm_on_held_out:
-            # Stratification requires at least two samples in every class.
-            # Rare singleton classes fall back to an unstratified split instead
-            # of making the entire explainability request fail.
-            stratify_labels = None
-            if task_type == 'classification':
-                _, class_counts = np.unique(y_enc, return_counts=True)
-                if len(class_counts) > 1 and class_counts.min() >= 2:
-                    stratify_labels = y_enc
-            if stratify_labels is not None:
+            stratify_labels = y_enc if task_type == 'classification' else None
+            if stratify_labels is not None and pd.Series(stratify_labels).value_counts().min() >= 2:
                 train_indices, test_indices = stratified_split_indices(y_enc, test_fraction=0.3, random_state=42)
                 X_tr, X_te = X.iloc[train_indices], X.iloc[test_indices]
                 y_tr, y_te = y_enc[train_indices], y_enc[test_indices]
             else:
+                # Singleton classes cannot be stratified; retain a reproducible
+                # unstratified holdout and disclose the small-sample limitation.
                 X_tr, X_te, y_tr, y_te = train_test_split(
                     X, y_enc, test_size=0.3, random_state=42
                 )
@@ -1573,7 +1866,7 @@ def explain():
         ], key=lambda x: x['importance'], reverse=True)
 
         # Local explanations use numeric means and original-category modes.
-        # NOTE: Contributions may not sum exactly to the prediction — this is NOT SHAP.
+        # These perturbation explanations are not SHAP.
         local_explanations = []
         X_baselines = {}
         for col in feature_cols:
@@ -1582,16 +1875,26 @@ def explain():
                 X_baselines[col] = mode_values.iloc[0] if not mode_values.empty else '__MISSING__'
             else:
                 X_baselines[col] = float(pd.to_numeric(X[col], errors='coerce').mean())
-
         local_row_indices = np.linspace(0, len(X) - 1, min(5, len(X)), dtype=int)
         for i in local_row_indices:
             row_x = X.iloc[[i]]
-            pred = float(model.predict(row_x)[0])
+            predicted_class_label = None
+            if task_type == 'classification':
+                predicted_class = model.predict(row_x)[0]
+                class_index = list(model.named_steps['model'].classes_).index(predicted_class)
+                pred = float(model.predict_proba(row_x)[0][class_index])
+                predicted_class_label = str(le_y.inverse_transform([int(predicted_class)])[0])
+            else:
+                pred = float(model.predict(row_x)[0])
             contribs = []
             for col in feature_cols:
                 perturbed = row_x.copy()
                 perturbed[col] = X_baselines[col]
-                delta = pred - float(model.predict(perturbed)[0])
+                if task_type == 'classification':
+                    perturbed_score = float(model.predict_proba(perturbed)[0][class_index])
+                else:
+                    perturbed_score = float(model.predict(perturbed)[0])
+                delta = pred - perturbed_score
                 raw_value = row_x[col].iloc[0]
                 if pd.isna(raw_value):
                     display_value = None
@@ -1603,15 +1906,19 @@ def explain():
                     display_value = float(raw_value)
                 contribs.append({'feature': col, 'value': display_value, 'contribution': round(delta, 4)})
             contribs.sort(key=lambda x: abs(x['contribution']), reverse=True)
-            local_explanations.append({
+            local_result = {
                 'row': i,
                 'prediction': round(pred, 4),
                 'actual': str(df[target_col].iloc[i]),
                 'contributions': contribs[:8],
-            })
+            }
+            if predicted_class_label is not None:
+                local_result['predicted_class'] = predicted_class_label
+                local_result['prediction_kind'] = 'predicted_class_probability'
+            local_explanations.append(local_result)
 
-        # Partial dependence is meaningful for numeric features only; varying
-        # encoded category IDs between integers would create nonexistent categories.
+        # Partial dependence is only valid for numeric features; interpolating
+        # encoded category IDs would generate nonexistent category values.
         top3 = [g['feature'] for g in global_importance if g['feature'] in numeric_cols][:3]
         partial_dependence = {}
         for feat in top3:
@@ -1623,7 +1930,10 @@ def explain():
             pdp = []
             for v in vals:
                 X_tmp[feat] = v
-                pdp.append(round(float(model.predict(X_tmp).mean()), 4))
+                if task_type == 'classification':
+                    pdp.append(round(float(model.predict_proba(X_tmp)[:, 1].mean()), 4))
+                else:
+                    pdp.append(round(float(model.predict(X_tmp).mean()), 4))
             partial_dependence[feat] = [{'x': round(float(v), 4), 'y': p} for v, p in zip(vals, pdp)]
 
         return jsonify({
@@ -1631,6 +1941,7 @@ def explain():
             'permutation_importance': perm_importance,
             'local_explanations': local_explanations,
             'partial_dependence': partial_dependence,
+            'partial_dependence_target': str(le_y.classes_[1]) if task_type == 'classification' and len(le_y.classes_) > 1 else (target_col if task_type == 'regression' else None),
             'model': 'RandomForest',
             'method': 'perturbation_based',  # NOT SHAP
             'methodology_notes': [
@@ -1672,14 +1983,26 @@ def _bin_numeric_protected(df, col, n_bins=3):
 @app.route('/bias-check', methods=['POST'])
 def bias_check():
     try:
-        body = request.get_json() or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = body.get('rows', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must be a non-empty array of objects'}), 400
         target_col = body.get('target_col', '')
         protected_col = body.get('protected_col', '')
+        if not isinstance(target_col, str) or not target_col or not isinstance(protected_col, str) or not protected_col:
+            return jsonify({'error': 'target_col and protected_col must be column names'}), 400
         feature_cols = body.get('feature_cols', [])
+        if not isinstance(feature_cols, list) or any(not isinstance(col, str) for col in feature_cols):
+            return jsonify({'error': 'feature_cols must be an array of column names'}), 400
+        if len(set(feature_cols)) != len(feature_cols):
+            return jsonify({'error': 'feature_cols must not contain duplicates'}), 400
         positive_class = body.get('positive_class', '')  # Required for multiclass targets
+        if positive_class is not None:
+            positive_class = str(positive_class)
 
-        df = pd.DataFrame(rows)
+        df = pd.DataFrame(rows).replace([np.inf, -np.inf], np.nan)
         ok, err = validate_df(df, min_rows=20, context='bias_check')
         if not ok:
             return jsonify({'error': err}), 400
@@ -1732,11 +2055,16 @@ def bias_check():
             # Binarize: positive_class → 1, everything else → 0
             y_binary_raw = (y_raw == positive_class).astype(int)
         else:
+            if positive_class and positive_class not in unique_classes:
+                return jsonify({'error': f'positive_class "{positive_class}" is not present in the target column'}), 400
             y_binary_raw = None  # Will encode below
 
         if not feature_cols:
             feature_cols = [c for c in df.columns if c not in [target_col, protected_col]]
-        feature_cols = [c for c in feature_cols if c in df.columns]
+        else:
+            invalid_features = [col for col in feature_cols if col not in df.columns or col in (target_col, protected_col)]
+            if invalid_features:
+                return jsonify({'error': f'Unknown or disallowed feature columns: {invalid_features}'}), 400
         if not feature_cols:
             return jsonify({'error': 'Need at least one feature column beyond target and protected columns'}), 400
 
@@ -1746,9 +2074,25 @@ def bias_check():
             return jsonify({'error': 'All feature columns are the protected column or target'}), 400
 
         X = df[feature_cols].copy()
-        for col in X.select_dtypes(include='object').columns:
-            X[col] = LabelEncoder().fit_transform(X[col].astype(str))
-        X = X.fillna(X.mean(numeric_only=True)).fillna(0)
+        feature_cols = [col for col in feature_cols if X[col].notna().any()]
+        if not feature_cols:
+            return jsonify({'error': 'Selected feature columns contain no usable observations'}), 400
+        X = X[feature_cols].copy()
+        categorical_cols = list(X.select_dtypes(include=['object', 'category', 'bool']).columns)
+        numeric_cols = [col for col in feature_cols if col not in categorical_cols]
+        for col in categorical_cols:
+            X[col] = X[col].map(lambda value: str(value) if pd.notna(value) else np.nan)
+        numeric_pipeline = Pipeline(steps=[('imputer', SimpleImputer(strategy='median'))])
+        categorical_pipeline = Pipeline(steps=[
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False, max_categories=50)),
+        ])
+        transformers = []
+        if numeric_cols:
+            transformers.append(('num', numeric_pipeline, numeric_cols))
+        if categorical_cols:
+            transformers.append(('cat', categorical_pipeline, categorical_cols))
+        preprocessor = ColumnTransformer(transformers=transformers, remainder='drop')
 
         # Determine positive class and binarize target from CLEANED data
         if y_binary_raw is not None:
@@ -1775,15 +2119,29 @@ def bias_check():
         if len(df) < 40:
             return jsonify({'error': 'Need at least 40 rows for reliable bias check with train/test split'}), 400
 
-        X_train, X_test, y_train, y_test, groups_train, groups_test = train_test_split(
-            X, y_binary, df[protected_col].values, test_size=0.3, random_state=42, stratify=y_binary
-        )
+        class_counts = pd.Series(y_binary).value_counts()
+        test_count = int(np.ceil(len(df) * 0.3))
+        train_count = len(df) - test_count
+        if len(class_counts) != 2 or class_counts.min() < 2 or test_count < 2 or train_count < 2:
+            return jsonify({'error': 'Bias check requires at least two observations in each target class and enough rows for both stratified partitions'}), 400
 
-        model = RandomForestClassifier(n_estimators=80, random_state=42)
+        try:
+            X_train, X_test, y_train, y_test, groups_train, groups_test = train_test_split(
+                X, y_binary, df[protected_col].values, test_size=0.3, random_state=42, stratify=y_binary
+            )
+        except ValueError:
+            return jsonify({'error': 'Unable to create a stratified train/test split. Add more observations to each target class.'}), 400
+
+        model = Pipeline(steps=[
+            ('preprocessor', preprocessor),
+            ('model', RandomForestClassifier(n_estimators=80, random_state=42)),
+        ])
         model.fit(X_train, y_train)
         y_pred = model.predict(X_test)
 
-        groups = np.unique(groups_test)
+        # pandas.unique supports mixed protected-group labels (e.g. numeric IDs
+        # and string categories) without NumPy's cross-type sorting failure.
+        groups = pd.unique(groups_test)
         group_metrics = []
         min_group_size = float('inf')
         for grp in groups:
@@ -1834,14 +2192,15 @@ def bias_check():
 
         # Equalized odds: max difference in TPR AND FPR across groups (only where defined)
         # If fewer than 2 groups have defined rates, the difference is undefined (None), not 0
-        if len(tprs) > 1:
+        expected_group_count = len(group_metrics)
+        if expected_group_count >= 2 and len(tprs) == expected_group_count:
             tpr_diff = round(max(tprs) - min(tprs), 4)
         else:
-            tpr_diff = None  # Undefined: cannot compare with < 2 valid rates
-        if len(fprs) > 1:
+            tpr_diff = None  # Undefined if any group has no positive outcomes
+        if expected_group_count >= 2 and len(fprs) == expected_group_count:
             fpr_diff = round(max(fprs) - min(fprs), 4)
         else:
-            fpr_diff = None  # Undefined: cannot compare with < 2 valid rates
+            fpr_diff = None  # Undefined if any group has no negative outcomes
 
         # Equalized odds is undefined if either TPR or FPR difference is undefined
         if tpr_diff is not None and fpr_diff is not None:
@@ -1867,6 +2226,8 @@ def bias_check():
             recs.append('Insufficient data: some groups have fewer than 5 observations. Results may be unreliable. Collect more data or choose a protected attribute with larger groups.')
         if all_zero_rates:
             recs.append('Degenerate result: all groups have zero positive prediction rate. Fairness metrics are undefined — no meaningful comparison can be made.')
+        if eo_diff is None and not insufficient_data and not all_zero_rates:
+            recs.append('Equalized-odds comparison is unavailable because at least one group has no positive or no negative outcomes in the evaluation split.')
         if protected_was_binned:
             recs.append(f'Protected column "{protected_col}" was auto-binned into categories because it had too many unique values ({nunique}). Review binning for appropriateness.')
         if disparate_impact is not None and disparate_impact < 0.8 and not insufficient_data and not all_zero_rates:
@@ -1889,6 +2250,8 @@ def bias_check():
                 'overall_positive_rate': round(max(0.0, min(1.0, float(y_pred.mean()))), 4),
                 'positive_class': pos_class_str,
                 'fairness_score': fairness_score,
+                'fairness_score_valid': bool(not insufficient_data and not all_zero_rates and eo_diff is not None),
+                'equalized_odds_defined': eo_diff is not None,
                 'verdict': verdict,
                 'insufficient_data': insufficient_data,
                 'protected_was_binned': protected_was_binned,
@@ -1969,7 +2332,7 @@ def _get_template_schema(template):
     return templates.get(template, [])
 
 
-@app.route('/synthetic/templates', methods=['GET'])
+@app.route('/synthetic/templates', methods=['GET', 'POST'])
 def synthetic_templates():
     return jsonify([
         {'id': 'sales', 'name': 'Sales Data', 'description': '12 columns incl. date, region, product, channel, revenue, profit', 'columns': 12},
@@ -1983,18 +2346,98 @@ def synthetic_templates():
 @app.route('/synthetic/generate', methods=['POST'])
 def synthetic_generate():
     try:
-        body = request.get_json() or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         schema = body.get('schema', [])
-        n_rows = min(int(body.get('n_rows', 100)), 50000)
+        raw_n_rows = body.get('n_rows', 100)
+        raw_seed = body.get('seed', 42)
+        def is_integer_input(value):
+            return not isinstance(value, bool) and (
+                isinstance(value, (int, np.integer)) or
+                (isinstance(value, str) and value.strip().lstrip('-').isdigit())
+            )
+        if not is_integer_input(raw_n_rows) or not is_integer_input(raw_seed):
+            return jsonify({'error': 'n_rows and seed must be integers'}), 400
+        n_rows, seed = int(raw_n_rows), int(raw_seed)
         template = body.get('template')
-        seed = int(body.get('seed', 42))
-        np.random.seed(seed)
-
+        if not 1 <= n_rows <= 50000:
+            return jsonify({'error': 'n_rows must be between 1 and 50000'}), 400
+        if not 0 <= seed <= 2**32 - 1:
+            return jsonify({'error': 'seed must be between 0 and 4294967295'}), 400
         if template:
+            if template not in ('sales', 'hr', 'iot', 'ecommerce', 'finance'):
+                return jsonify({'error': 'Unknown synthetic data template'}), 400
             schema = _get_template_schema(template)
-        if not schema:
-            return jsonify({'error': 'Provide schema array or a template name'}), 400
+        if not isinstance(schema, list) or not schema or len(schema) > 100:
+            return jsonify({'error': 'Provide a schema array containing between 1 and 100 columns, or a valid template'}), 400
+        if n_rows * len(schema) > 1000000:
+            return jsonify({'error': 'Requested output exceeds the 1,000,000-cell generation limit; reduce rows or columns'}), 400
 
+        allowed_types = {'numeric', 'integer', 'float', 'categorical', 'date', 'boolean', 'id'}
+        allowed_distributions = {'uniform', 'normal', 'poisson', 'exponential'}
+        names = []
+        for spec in schema:
+            if not isinstance(spec, dict):
+                return jsonify({'error': 'Each schema column must be an object'}), 400
+            name = spec.get('name')
+            dtype = spec.get('type', 'numeric')
+            params = spec.get('params', {})
+            if not isinstance(name, str) or not name.strip() or len(name) > 128:
+                return jsonify({'error': 'Each schema column needs a non-empty name of at most 128 characters'}), 400
+            if name in names:
+                return jsonify({'error': f'Duplicate schema column name: {name}'}), 400
+            names.append(name)
+            if not isinstance(dtype, str) or dtype not in allowed_types or not isinstance(params, dict):
+                return jsonify({'error': f'Invalid type or params for column {name}'}), 400
+            if dtype in ('numeric', 'integer', 'float'):
+                dist = spec.get('distribution') or params.get('distribution', 'uniform')
+                if not isinstance(dist, str) or dist not in allowed_distributions:
+                    return jsonify({'error': f'Unsupported distribution for column {name}'}), 400
+                keys = {'uniform': ('min', 'max'), 'normal': ('mean', 'std'), 'poisson': ('lambda',), 'exponential': ('scale',)}[dist]
+                try:
+                    values = [float(params.get(k, {'min': 0, 'max': 100, 'mean': 0, 'std': 1, 'lambda': 5, 'scale': 1}[k])) for k in keys]
+                except (TypeError, ValueError, OverflowError):
+                    return jsonify({'error': f'Invalid numeric distribution parameters for {name}'}), 400
+                if not all(np.isfinite(v) for v in values):
+                    return jsonify({'error': f'Distribution parameters for {name} must be finite'}), 400
+                if (dist == 'uniform' and values[0] >= values[1]) or (dist in ('normal', 'exponential') and values[-1] < 0) or (dist == 'poisson' and values[0] < 0):
+                    return jsonify({'error': f'Invalid distribution parameter range for {name}'}), 400
+                try:
+                    missing_rate = float(params.get('missing_rate', 0))
+                except (TypeError, ValueError, OverflowError):
+                    return jsonify({'error': f'missing_rate for {name} must be between 0 and 1'}), 400
+                if not np.isfinite(missing_rate) or not 0 <= missing_rate <= 1:
+                    return jsonify({'error': f'missing_rate for {name} must be between 0 and 1'}), 400
+            elif dtype == 'categorical':
+                cats = params.get('categories', ['A', 'B', 'C'])
+                weights = params.get('weights')
+                if not isinstance(cats, list) or not cats or len(cats) > 1000 or any(not isinstance(value, (str, int, float, bool)) or (isinstance(value, float) and not np.isfinite(value)) for value in cats):
+                    return jsonify({'error': f'categories for {name} must be a non-empty list of at most 1000 scalar values'}), 400
+                if weights is not None:
+                    try:
+                        weights = np.asarray(weights, dtype=float)
+                    except (TypeError, ValueError):
+                        return jsonify({'error': f'weights for {name} must be finite non-negative values matching categories'}), 400
+                    if weights.ndim != 1 or len(weights) != len(cats) or not np.isfinite(weights).all() or (weights < 0).any() or weights.sum() <= 0:
+                        return jsonify({'error': f'weights for {name} must be finite non-negative values matching categories and have a positive sum'}), 400
+            elif dtype == 'date':
+                try:
+                    start_date = pd.Timestamp(params.get('start', '2024-01-01'))
+                    end_date = pd.Timestamp(params.get('end', '2024-12-31'))
+                    if pd.isna(start_date) or pd.isna(end_date) or end_date < start_date:
+                        raise ValueError('invalid date range')
+                except Exception:
+                    return jsonify({'error': f'Date range for {name} must contain valid dates with end on or after start'}), 400
+            elif dtype == 'boolean':
+                try:
+                    rate = float(params.get('true_rate', 0.5))
+                except (TypeError, ValueError, OverflowError):
+                    return jsonify({'error': f'true_rate for {name} must be between 0 and 1'}), 400
+                if not np.isfinite(rate) or not 0 <= rate <= 1:
+                    return jsonify({'error': f'true_rate for {name} must be between 0 and 1'}), 400
+
+        rng = np.random.default_rng(seed)
         col_data = {}
         for spec in schema:
             name = spec.get('name', 'col')
@@ -2004,13 +2447,13 @@ def synthetic_generate():
 
             if dtype in ('numeric', 'integer', 'float'):
                 if dist == 'normal':
-                    data = np.random.normal(p.get('mean', 0), p.get('std', 1), n_rows)
+                    data = rng.normal(p.get('mean', 0), p.get('std', 1), n_rows)
                 elif dist == 'poisson':
-                    data = np.random.poisson(p.get('lambda', 5), n_rows).astype(float)
+                    data = rng.poisson(p.get('lambda', 5), n_rows).astype(float)
                 elif dist == 'exponential':
-                    data = np.random.exponential(p.get('scale', 1), n_rows)
+                    data = rng.exponential(p.get('scale', 1), n_rows)
                 else:
-                    data = np.random.uniform(p.get('min', 0), p.get('max', 100), n_rows)
+                    data = rng.uniform(p.get('min', 0), p.get('max', 100), n_rows)
                 if dtype == 'integer':
                     data = np.round(data).astype(int).tolist()
                 else:
@@ -2018,7 +2461,7 @@ def synthetic_generate():
                 miss = p.get('missing_rate', 0)
                 if miss > 0:
                     for i in range(n_rows):
-                        if np.random.random() < miss:
+                        if rng.random() < miss:
                             data[i] = None
                 col_data[name] = data
 
@@ -2027,21 +2470,25 @@ def synthetic_generate():
                 wts = p.get('weights')
                 if wts:
                     wts = np.array(wts, dtype=float); wts /= wts.sum()
-                col_data[name] = np.random.choice(cats, n_rows, p=wts).tolist()
+                col_data[name] = rng.choice(cats, n_rows, p=wts).tolist()
 
             elif dtype == 'date':
                 s = pd.Timestamp(p.get('start', '2024-01-01'))
                 e = pd.Timestamp(p.get('end', '2024-12-31'))
-                days = max(int((e - s).days), 1)
-                offs = np.sort(np.random.randint(0, days, n_rows))
+                # Include the configured end date; randint's upper bound is exclusive.
+                days = int((e - s).days) + 1
+                offs = np.sort(rng.integers(0, days, n_rows))
                 col_data[name] = [(s + pd.Timedelta(days=int(d))).strftime('%Y-%m-%d') for d in offs]
 
             elif dtype == 'boolean':
-                col_data[name] = (np.random.random(n_rows) < p.get('true_rate', 0.5)).tolist()
+                col_data[name] = (rng.random(n_rows) < p.get('true_rate', 0.5)).tolist()
 
             elif dtype == 'id':
                 prefix = p.get('prefix', 'ID')
-                start_val = int(p.get('start', 1000))
+                raw_start = p.get('start', 1000)
+                if not isinstance(prefix, str) or len(prefix) > 32 or not is_integer_input(raw_start):
+                    return jsonify({'error': f'ID prefix/start parameters for {name} are invalid'}), 400
+                start_val = int(raw_start)
                 col_data[name] = [f'{prefix}_{start_val + i}' for i in range(n_rows)]
             else:
                 col_data[name] = [f'{name}_{i}' for i in range(n_rows)]
@@ -2090,9 +2537,9 @@ def synthetic_generate():
                 stats[name] = dict(Counter(str(v) for v in vals).most_common(5))
 
         return jsonify({'rows': rows, 'n_rows': n_rows, 'schema': schema, 'stats': stats, 'template': template})
-    except Exception as e:
-        import traceback
-        return jsonify({'error': str(e), 'trace': traceback.format_exc()}), 500
+    except Exception:
+        logger.exception('synthetic generation error')
+        return jsonify({'error': 'Synthetic data generation failed. Check the schema and distribution parameters.'}), 500
 
 
 # ── Model Performance Benchmark ───────────────────────────────────────────────
@@ -2106,12 +2553,27 @@ def benchmark():
         from sklearn.pipeline import Pipeline
         from sklearn.compose import ColumnTransformer
         from sklearn.impute import SimpleImputer
-        body = request.get_json() or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = body.get('rows', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must be a non-empty array of objects'}), 400
         target_col = body.get('target_col', '')
+        if not isinstance(target_col, str) or not target_col:
+            return jsonify({'error': 'target_col must be a column name'}), 400
         feature_cols = body.get('feature_cols', [])
+        if not isinstance(feature_cols, list) or any(not isinstance(col, str) for col in feature_cols):
+            return jsonify({'error': 'feature_cols must be an array of column names'}), 400
+        if len(set(feature_cols)) != len(feature_cols):
+            return jsonify({'error': 'feature_cols must not contain duplicates'}), 400
         task_type = body.get('task_type', 'auto')
-        max_workers = int(body.get('max_workers', 1))
+        try:
+            max_workers = int(body.get('max_workers', 1))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'max_workers must be an integer between 1 and 4'}), 400
+        if max_workers < 1 or max_workers > 4:
+            return jsonify({'error': 'max_workers must be between 1 and 4'}), 400
 
         df = pd.DataFrame(rows)
         ok, err = validate_df(df, min_rows=10, context='benchmark')
@@ -2125,18 +2587,36 @@ def benchmark():
         if not feature_cols:
             feature_cols = all_feature_cols
         else:
-            feature_cols = [c for c in feature_cols if c in all_feature_cols and c in df.columns]
+            unknown_features = [col for col in feature_cols if col not in all_feature_cols]
+            if unknown_features:
+                return jsonify({'error': f'Unknown or invalid feature columns: {unknown_features}'}), 400
 
         if not feature_cols:
             return jsonify({'error': 'No valid feature columns provided'}), 400
 
-        df = df.dropna(subset=[target_col])
-        X = df[feature_cols].replace([np.inf, -np.inf], np.nan).copy()
+        if task_type not in ('auto', 'classification', 'regression'):
+            return jsonify({'error': 'task_type must be auto, classification, or regression'}), 400
+        df = df.dropna(subset=[target_col]).copy()
+        X = df[feature_cols].copy()
         y = df[target_col].copy()
+        for col in X.select_dtypes(include=['number']).columns:
+            X[col] = pd.to_numeric(X[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+        usable_rows = X.notna().any(axis=1)
+        X = X.loc[usable_rows].copy()
+        y = y.loc[usable_rows].copy()
+        df = df.loc[usable_rows].copy()
+        if len(X) < 10:
+            return jsonify({'error': 'Benchmarking requires at least 10 rows with usable feature values'}), 400
 
         # Identify column types for preprocessing
         numeric_cols = [c for c in feature_cols if pd.api.types.is_numeric_dtype(df[c])]
         categorical_cols = [c for c in feature_cols if c not in numeric_cols]
+        numeric_cols = [c for c in numeric_cols if X[c].notna().any()]
+        categorical_cols = [c for c in categorical_cols if X[c].notna().any()]
+        feature_cols = numeric_cols + categorical_cols
+        if not feature_cols:
+            return jsonify({'error': 'No feature columns contain usable values'}), 400
+        X = X[feature_cols]
 
         # Build preprocessing pipeline (fit inside each CV fold — no leakage)
         numeric_transformer = Pipeline(steps=[
@@ -2161,10 +2641,13 @@ def benchmark():
         if task_type == 'classification':
             y_enc = LabelEncoder().fit_transform(y.astype(str))
             class_counts = pd.Series(y_enc).value_counts()
+            if len(class_counts) < 2:
+                return jsonify({'error': 'Classification benchmarking requires at least two target classes'}), 400
             min_class_count = int(class_counts.min())
+            cv_n = max(2, min(3, len(df) // 50))
             if min_class_count < 2:
-                return jsonify({'error': 'Benchmark cross-validation requires at least two samples per class'}), 400
-            cv_n = min(3, max(2, len(df) // 50), min_class_count)
+                return jsonify({'error': 'Classification benchmarking requires at least two observations in every target class'}), 400
+            cv_n = min(cv_n, min_class_count)
             scoring = 'accuracy'
             base_models = {
                 'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42),
@@ -2173,11 +2656,13 @@ def benchmark():
                 'SVM': SVC(random_state=42),
             }
         else:
+            # Invalid regression targets are not observations: exclude them rather than
+            # silently converting malformed values to a real target value of zero.
             y_numeric = pd.to_numeric(y, errors='coerce')
             valid_target = y_numeric.notna() & np.isfinite(y_numeric.to_numpy(dtype=float))
             if int(valid_target.sum()) < 10:
                 return jsonify({'error': 'Regression benchmarking requires at least 10 rows with finite numeric target values'}), 400
-            X = X.loc[valid_target].replace([np.inf, -np.inf], np.nan)
+            X = X.loc[valid_target].copy()
             df = df.loc[valid_target].copy()
             y_enc = y_numeric.loc[valid_target].to_numpy(dtype=float)
             cv_n = max(2, min(3, len(df) // 50))
@@ -2189,8 +2674,8 @@ def benchmark():
                 'Lasso Regression': Lasso(),
             }
 
-        # Match the AutoML validation policy: deterministic shuffled folds
-        # avoid scores that depend on source-row ordering.
+        # Deterministic shuffled folds prevent source-row ordering from
+        # distorting benchmark cross-validation scores.
         if task_type == 'classification':
             cv_splitter = StratifiedKFold(n_splits=cv_n, shuffle=True, random_state=42)
         else:
@@ -2253,10 +2738,16 @@ def benchmark():
 def causal():
     try:
         from sklearn.linear_model import LogisticRegression, LinearRegression
-        body = request.get_json() or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         rows = body.get('rows', [])
+        if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+            return jsonify({'error': 'rows must be a non-empty array of objects'}), 400
         treatment_col = body.get('treatment_col', '')
         outcome_col = body.get('outcome_col', '')
+        if not isinstance(treatment_col, str) or not isinstance(outcome_col, str) or not treatment_col or not outcome_col or treatment_col == outcome_col:
+            return jsonify({'error': 'treatment_col and outcome_col must be different column names'}), 400
         control_cols = body.get('control_cols')
 
         df = pd.DataFrame(rows)
@@ -2274,8 +2765,13 @@ def causal():
         elif not isinstance(control_cols, list):
             return jsonify({'error': 'control_cols must be an array'}), 400
         # An explicitly empty list means an unadjusted estimate; do not silently
-        # repopulate it with every remaining column.
-        control_cols = [c for c in control_cols if c in df.columns and c != treatment_col and c != outcome_col]
+        # repopulate it with every remaining column. Reject misspelled controls
+        # instead of silently changing the adjustment set.
+        invalid_controls = [col for col in control_cols if not isinstance(col, str) or col not in df.columns or col in (treatment_col, outcome_col)]
+        if invalid_controls:
+            return jsonify({'error': f'Unknown or invalid control columns: {invalid_controls}'}), 400
+        if len(set(control_cols)) != len(control_cols):
+            return jsonify({'error': 'control_cols must not contain duplicates'}), 400
 
         # Validate treatment is binary
         t_vals = pd.to_numeric(df[treatment_col], errors='coerce')
@@ -2285,25 +2781,25 @@ def causal():
             return jsonify({'error': f'Treatment column must be binary (exactly 2 unique values), found {len(unique_t)}'}), 400
         T = (t_vals == unique_t[1]).astype(int).values  # Second unique value = treated
 
-        # Validate outcome is numeric, drop invalid rows instead of filling with 0
+        # Validate outcome is numeric and finite; infinities are not valid observations.
         Y_raw = pd.to_numeric(df[outcome_col], errors='coerce')
-        valid_outcome = Y_raw.notna()
+        valid_outcome = Y_raw.notna() & np.isfinite(Y_raw.to_numpy(dtype=float))
         if valid_outcome.sum() < 20:
-            return jsonify({'error': 'Outcome column has too few valid numeric values'}), 400
+            return jsonify({'error': 'Outcome column has too few valid finite numeric values'}), 400
 
         # Keep only rows with valid treatment and outcome
         valid_mask = t_vals.notna() & valid_outcome
         df_valid = df[valid_mask].copy()
         T = T[valid_mask]
-        Y = Y_raw[valid_mask].values
+        Y = Y_raw[valid_mask].to_numpy(dtype=float)
 
         t_mask = T == 1
         c_mask = T == 0
         n_treated = int(t_mask.sum())
         n_control = int(c_mask.sum())
 
-        if n_treated == 0 or n_control == 0:
-            return jsonify({'error': 'Treatment or control group is empty after validation'}), 400
+        if len(Y) < 20 or n_treated < 2 or n_control < 2:
+            return jsonify({'error': 'Causal inference requires at least 20 valid rows and at least 2 observations in each treatment group'}), 400
 
         naive_ate = round(float(Y[t_mask].mean() - Y[c_mask].mean()), 4)
 
@@ -2311,33 +2807,36 @@ def causal():
         ipw_failed, reg_failed = False, False
         ps_mean_treated, ps_mean_control = None, None
 
-        # Encode categorical controls with one-hot columns, not arbitrary
-        # integer labels that impose a false ordering on nominal categories.
-        # Build the matrix once so every bootstrap replicate uses identical columns.
-        Xc = None
         if control_cols:
-            Xc_frame = df_valid[control_cols].copy()
-            categorical_controls = [
-                col for col in control_cols
-                if (not pd.api.types.is_numeric_dtype(Xc_frame[col])
-                    or pd.api.types.is_bool_dtype(Xc_frame[col])
-                    or Xc_frame[col].nunique(dropna=True) <= 10)
-            ]
+            # Encode nominal covariates as one-hot columns; ordinal LabelEncoder
+            # would impose a false numeric ordering on categories.
+            Xc = df_valid[control_cols].copy()
+            categorical_cols = []
+            for col in Xc.columns:
+                is_categorical = (
+                    not pd.api.types.is_numeric_dtype(Xc[col])
+                    or pd.api.types.is_bool_dtype(Xc[col])
+                    or Xc[col].nunique(dropna=True) <= 10
+                )
+                if is_categorical:
+                    categorical_cols.append(col)
+                    Xc[col] = Xc[col].astype('string').fillna('__MISSING__').astype(str)
+                else:
+                    Xc[col] = pd.to_numeric(Xc[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
+                    median = Xc[col].median()
+                    Xc[col] = Xc[col].fillna(median if pd.notna(median) else 0)
             high_cardinality = [
-                col for col in categorical_controls
-                if Xc_frame[col].nunique(dropna=True) > 50
+                col for col in categorical_cols
+                if Xc[col].nunique(dropna=True) > 50
             ]
             if high_cardinality:
                 return jsonify({
                     'error': 'Causal inference cannot safely one-hot encode high-cardinality control columns. Exclude or group these columns: ' + ', '.join(high_cardinality[:10])
                 }), 400
-            for col in categorical_controls:
-                Xc_frame[col] = Xc_frame[col].where(Xc_frame[col].notna(), '__MISSING__').astype(str)
-            Xc_frame = pd.get_dummies(
-                Xc_frame, columns=categorical_controls, drop_first=True, dtype=float
-            )
-            Xc_frame = Xc_frame.apply(pd.to_numeric, errors='coerce')
-            Xc = Xc_frame.fillna(Xc_frame.median(numeric_only=True)).fillna(0).values
+            Xc = pd.get_dummies(
+                Xc, columns=categorical_cols, drop_first=True, dtype=float
+            ).astype(float)
+            Xc = Xc.to_numpy()
 
             # IPW estimation (independent of regression)
             try:
@@ -2485,9 +2984,9 @@ def causal():
             interp += f'Regression-adjusted: {reg_ate:+.4f}. '
 
         if ci_low is not None and ci_high is not None:
-            interp += f'95% CI (bootstrap): [{ci_low:+.4f}, {ci_high:+.4f}] ({ci_replicates} successful replicates). '
+            interp += f'95% CI (bootstrap): [{ci_low:+.4f}, {ci_high:+.4f}]. '
         else:
-            interp += f'95% CI unavailable ({ci_replicates} successful bootstrap replicates; at least {MIN_BOOTSTRAP_REPLICATES} required). '
+            interp += '95% CI (bootstrap): unavailable (insufficient valid replicates). '
         interp += f'Effect is {direction}. '
         interp += '⚠️ This is observational data — association does not imply causation. Results depend on unconfoundedness assumption.'
 
@@ -2513,7 +3012,6 @@ def causal():
     except Exception as e:
         logger.exception('causal error')
         return jsonify({'error': 'Internal server error'}), 500
-
 
 if __name__ == '__main__':
     port = int(_os.environ.get('PYTHON_PORT', 8000))
