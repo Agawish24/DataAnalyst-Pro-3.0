@@ -312,7 +312,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
   ]);
   const mappedAnomalies = (mlResult?.anomalies || []).map(anomaly => ({
     ...anomaly,
-    source_row_index: anomalySampleSourceIndices[Number(anomaly.index)] ?? null,
+    source_row_index: anomalySampleSourceIndices[Number(anomaly.row_index)] ?? null,
   }));
   const mappedSeries = (mlResult?.series || []).map(point => ({
     ...point,
