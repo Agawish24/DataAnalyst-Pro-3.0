@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - chore/cleanup-and-remaining-p1
+      - audit/phase-a-security-review
   pull_request:
     branches:
       - main
@@ -29,6 +30,10 @@ jobs:
         run: find src -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Run server tests
         run: npm test
+      - name: Validate startup scripts and schema initializer
+        run: |
+          node --check neon_init.js
+          bash -n ../start.sh
 
   client-checks:
     runs-on: ubuntu-latest
@@ -55,3 +60,15 @@ jobs:
       - name: Build client
         if: always()
         run: npm run build
+  python-service-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile embedded Python service
+        run: python -m compileall -q python-service
+
