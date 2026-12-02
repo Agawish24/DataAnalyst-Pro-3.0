@@ -851,7 +851,7 @@ def automl():
         if not feature_cols:
             return jsonify({'error': 'No valid feature columns provided'}), 400
 
-        df_clean = df[feature_cols + [target_col]].dropna()
+        df_clean = df[feature_cols + [target_col]].replace([np.inf, -np.inf], np.nan).dropna()
         if len(df_clean) < 20:
             return jsonify({'error': 'Need at least 20 rows for AutoML'}), 400
 
@@ -1431,7 +1431,7 @@ def explain():
         if not feature_cols:
             return jsonify({'error': 'Need at least one feature column beyond target column'}), 400
 
-        X = df[feature_cols].copy()
+        X = df[feature_cols].replace([np.inf, -np.inf], np.nan).copy()
         y = df[target_col].copy()
         categorical_cols = list(X.select_dtypes(include=['object', 'category', 'bool']).columns)
         for col in categorical_cols:
@@ -2038,7 +2038,7 @@ def benchmark():
             return jsonify({'error': 'No valid feature columns provided'}), 400
 
         df = df.dropna(subset=[target_col])
-        X = df[feature_cols].copy()
+        X = df[feature_cols].replace([np.inf, -np.inf], np.nan).copy()
         y = df[target_col].copy()
 
         # Identify column types for preprocessing
@@ -2078,7 +2078,13 @@ def benchmark():
                 'SVM': SVC(random_state=42),
             }
         else:
-            y_enc = pd.to_numeric(y, errors='coerce').fillna(0).values
+            y_numeric = pd.to_numeric(y, errors='coerce')
+            valid_target = y_numeric.notna() & np.isfinite(y_numeric.to_numpy(dtype=float))
+            if int(valid_target.sum()) < 10:
+                return jsonify({'error': 'Regression benchmarking requires at least 10 rows with finite numeric target values'}), 400
+            X = X.loc[valid_target].replace([np.inf, -np.inf], np.nan)
+            df = df.loc[valid_target].copy()
+            y_enc = y_numeric.loc[valid_target].to_numpy(dtype=float)
             cv_n = max(2, min(3, len(df) // 50))
             scoring = 'r2'
             base_models = {
