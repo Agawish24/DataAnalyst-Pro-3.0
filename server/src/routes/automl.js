@@ -100,9 +100,12 @@ const detectTaskType = (rows, targetCol, requested) => {
   const values = rows.map(r => r[targetCol])
     .filter(v => v !== null && v !== undefined && String(v).trim() !== '');
   if (!values.length) return 'classification';
-  const isNumeric = values.every(v => Number.isFinite(Number(v)));
-  const unique = new Set(values.map(v => isNumeric ? Number(v) : String(v))).size;
-  return (!isNumeric || unique <= 10) ? 'classification' : 'regression';
+  const numericValues = values.map(Number).filter(Number.isFinite);
+  const numericRatio = numericValues.length / values.length;
+  const uniqueNumeric = new Set(numericValues).size;
+  // A few malformed cells should not turn an otherwise continuous target
+  // into a classification problem; the Python service filters those rows.
+  return (numericRatio >= 0.8 && uniqueNumeric > 10) ? 'regression' : 'classification';
 };
 
 // ── Single-dataset run ────────────────────────────────────────────────────────
