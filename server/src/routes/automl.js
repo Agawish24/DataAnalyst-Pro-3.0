@@ -51,7 +51,11 @@ const buildNarrative = async (mlData, datasetName, targetCol) => {
   };
 
   const scoreLines = Object.entries(all_scores || {})
-    .sort(([, a], [, b]) => (Number(b) || -Infinity) - (Number(a) || -Infinity))
+    .sort(([, a], [, b]) => {
+      const scoreA = a === null || a === undefined || !Number.isFinite(Number(a)) ? -Infinity : Number(a);
+      const scoreB = b === null || b === undefined || !Number.isFinite(Number(b)) ? -Infinity : Number(b);
+      return scoreB - scoreA;
+    })
     .map(([m, score]) => `${m}: ${formatScore(score)}`)
     .join(', ');
 
