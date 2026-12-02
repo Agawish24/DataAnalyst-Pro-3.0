@@ -1283,12 +1283,7 @@ def anomaly_multi_method():
                 'anomaly_rate': round(float(is_anomaly.mean() * 100), 2),
                 'high_confidence': int((confidence >= 0.75).sum()),
                 'medium_confidence': int(((confidence >= 0.5) & (confidence < 0.75)).sum()),
-                'methods_agreement': {
-                    'zscore_flagged': int(zscore_flags.sum()),
-                    'iqr_flagged': int(iqr_flags.sum()),
-                    'isolation_forest_flagged': int(iso_flags.sum()),
-                    'dbscan_flagged': int(dbscan_flags.sum()),
-                },
+                'methods_agreement': methods_agreement,
                 'column_anomaly_counts': col_anomaly_counts,
                 'chart_column': chart_col,
             },
