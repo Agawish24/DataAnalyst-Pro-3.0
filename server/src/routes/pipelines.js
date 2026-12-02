@@ -124,7 +124,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
             for (let i = 0; i < rows.length; i += batchSize) {
               const batch = rows.slice(i, i + batchSize);
               const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-              const params = batch.flatMap(row => cols.map(c => String(row[c] ?? '')));
+              const params = batch.flatMap(row => cols.map(c => row[c] === undefined ? null : row[c]));
               await txClient.query(`INSERT INTO data_${dst.dataset_id} (${cols.map(c=>quotePgIdentifier(c)).join(',')}) VALUES ${vals}`, params);
             }
             await txClient.query('UPDATE datasets SET row_count=$1, updated_at=NOW() WHERE id=$2', [rows.length, dst.dataset_id]);
