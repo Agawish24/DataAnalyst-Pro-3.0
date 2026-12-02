@@ -1354,7 +1354,7 @@ def explain():
         y = df[target_col].copy()
         for col in X.select_dtypes(include='object').columns:
             X[col] = LabelEncoder().fit_transform(X[col].astype(str))
-        X = X.fillna(X.mean(numeric_only=True)).fillna(0)
+        X = X.replace([np.inf, -np.inf], np.nan).fillna(X.mean(numeric_only=True)).fillna(0)
 
         unique_vals = y.nunique()
         if task_type == 'auto':
