@@ -324,7 +324,11 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
   }
 
   // 5. Promote ML anomaly findings into the findings list
-  const mlSummary = mlResult?.summary || null;
+  const mlSummary = mlResult?.summary ? {
+    ...mlResult.summary,
+    methods: mlResult.methods || [],
+    methods_skipped: mlResult.methods_skipped || {},
+  } : null;
   if (mlSummary && mlSummary.anomalies_found > 0) {
     findings.unshift({
       type: 'ml_anomalies',
