@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const PYTHON_SERVICE = process.env.PYTHON_SERVICE_URL || 'http://localhost:8000';
+const PYTHON_MAX_PAYLOAD_BYTES = 9 * 1024 * 1024;
 
 const pythonHeaders = () => ({
   'Content-Type': 'application/json',
@@ -30,10 +31,15 @@ const pyPost = async (path, data, opts = {}) => {
   const startedAt = Date.now();
   const bytes = payloadBytes(data);
   try {
+    if (bytes > PYTHON_MAX_PAYLOAD_BYTES) {
+      const error = new Error('Python service request exceeds the 9 MiB payload safety limit');
+      error.response = { status: 413, data: { error: error.message } };
+      throw error;
+    }
     const response = await axios.post(
       `${PYTHON_SERVICE}${path}`,
       data,
-      { timeout: 60000, ...opts, headers: { ...pythonHeaders(), ...(opts.headers || {}) } }
+      { timeout: 60000, maxBodyLength: PYTHON_MAX_PAYLOAD_BYTES, ...opts, headers: { ...pythonHeaders(), ...(opts.headers || {}) } }
     );
     logSlowResponse(path, startedAt, bytes, response);
     return response;
