@@ -13,6 +13,10 @@ const endpointTimeouts = [
   [/^\/business-questions\/analyze(?:\/|$)/, 45000],
   [/^\/synthetic\/generate(?:\/|$)/, 90000],
   [/^\/scenarios\/(?:monte-carlo|run)(?:\/|$)/, 90000],
+  [/^\/analytics\/[^/]+\/(?:regression|clustering|classification|root-cause)$/, 45000],
+  [/^\/analytics\/[^/]+\/(?:forecast|prescriptive)$/, 90000],
+  [/^\/analytics\/[^/]+\/prophet$/, 150000],
+  [/^\/analytics\/[^/]+\/outliers$/, 25000],
 ];
 
 api.interceptors.request.use(config => {
