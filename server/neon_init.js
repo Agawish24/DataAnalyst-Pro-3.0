@@ -4,7 +4,7 @@ require('dotenv').config();
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
 
-const NEON_URL = process.env.NEON_URL || process.argv[2];
+const NEON_URL = process.env.NEON_URL || process.env.DATABASE_URL || process.argv[2];
 if (!NEON_URL) { console.error('Usage: NEON_URL="postgresql://..." node server/neon_init.js'); process.exit(1); }
 
 const pool = new Pool({ connectionString: NEON_URL, ssl: { rejectUnauthorized: false } });
@@ -718,27 +718,35 @@ async function seedFeatureData() {
 }
 
 async function main() {
-  console.log('🚀 DataAnalyst Pro — Neon DB Initialization\n');
+  const schemaOnly = process.env.SCHEMA_ONLY === 'true';
+  console.log(`🚀 DataAnalyst Pro — Neon DB ${schemaOnly ? 'Schema Migration' : 'Initialization'}\n`);
   try {
     await createSchema();
-    await seedUsers();
-    await seedDatasets();
-    await seedData1();
-    await seedData2();
-    await seedData3();
-    await seedData4();
-    await seedData5();
-    await seedData6();
-    await seedData7();
-    await seedFeatureData();
-    console.log('\n🎉 Neon database fully initialized!');
-    console.log('   Users seeded from SEED_ADMIN_EMAIL / SEED_ANALYST_EMAIL env vars');
+    if (schemaOnly) {
+      console.log('\n✅ Database schema migration completed; demo data was not modified.');
+    } else {
+      await seedUsers();
+      await seedDatasets();
+      await seedData1();
+      await seedData2();
+      await seedData3();
+      await seedData4();
+      await seedData5();
+      await seedData6();
+      await seedData7();
+      await seedFeatureData();
+      console.log('\n🎉 Neon database fully initialized!');
+      console.log('   Users seeded from SEED_ADMIN_EMAIL / SEED_ANALYST_EMAIL env vars');
+    }
   } catch (e) {
     console.error('❌ Fatal error:', e.message);
     console.error(e.stack);
+    process.exitCode = 1;
   } finally {
     await pool.end();
   }
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { createSchema, main };
