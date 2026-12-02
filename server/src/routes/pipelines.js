@@ -14,7 +14,7 @@ const validateStepColumns = (step, rows) => {
     if (rows.length && !available.has(column)) throw new Error('Column ' + column + ' does not exist for ' + step.operation);
   };
   const params = step.parameters || {};
-  if (step.operation === 'fill_missing' || step.operation === 'drop_missing_rows') {
+  if (step.operation === 'fill_missing' || step.operation === 'drop_missing_rows' || step.operation === 'trim_strings') {
     if (params.columns !== undefined && !Array.isArray(params.columns)) throw new Error('columns must be an array');
     for (const column of params.columns || []) requireColumn(column);
     if (step.operation === 'fill_missing' && !['mean', 'median', 'mode', 'zero', 'drop'].includes(params.strategy || 'mean')) throw new Error('Unsupported missing-value strategy');
