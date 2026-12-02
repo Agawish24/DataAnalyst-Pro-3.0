@@ -151,7 +151,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
 
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     const sourceRowsTotal = countResult.rows[0]?.total_rows ?? rows.length;
-    const datasetName = metaResult.rows[0]?.name || `Dataset ${req.params.datasetId}`;
+    const datasetName = metaResult.rows[0]?.name || `Dataset ${datasetId}`;
     const detectedTask = detectTaskType(rows, target_col, task_type);
     const runAt = new Date().toISOString();
     const fitted = fitTrainingPayload({ data: rows, target_col, feature_cols, task_type: detectedTask });
@@ -166,7 +166,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     ]);
 
     const governance = {
-      dataset_id: parseInt(req.params.datasetId),
+      dataset_id: datasetId,
       dataset_name: datasetName,
       dataset_version: metaResult.rows[0]?.version || '1.0',
       target_col,
@@ -186,12 +186,12 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
       pool.query(
         `INSERT INTO automl_runs (user_id, dataset_id, target_col, feature_cols, task_type, best_model, best_score, results)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-        [req.user.id, req.params.datasetId, target_col, feature_cols || [], detectedTask,
+        [req.user.id, datasetId, target_col, feature_cols || [], detectedTask,
          mlData.best_model, mlData.best_score, JSON.stringify(mlData)]
       ),
       pool.query(
         `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-        [req.params.datasetId, 'automl_run', `user:${req.user.id}`,
+        [datasetId, 'automl_run', `user:${req.user.id}`,
          JSON.stringify({ best_model: mlData.best_model, score: mlData.best_score, metric: mlData.metric, run_at: runAt, models_compared: governance.models_compared })]
       ).catch(() => {}),
     ]);
