@@ -130,8 +130,9 @@ async function createSchema() {
   await q(`CREATE TABLE IF NOT EXISTS scenarios (
     id SERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '',
     dataset_id INTEGER, variables JSONB DEFAULT '[]', assumptions JSONB DEFAULT '{}',
-    results JSONB DEFAULT '{}', created_by INTEGER REFERENCES users(id),
-    created_at TIMESTAMP DEFAULT NOW()
+    results JSONB DEFAULT '{}', status TEXT DEFAULT 'draft', audit_trail JSONB DEFAULT '[]',
+    created_by INTEGER REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS business_questions (
