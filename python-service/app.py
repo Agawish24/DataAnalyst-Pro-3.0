@@ -1191,8 +1191,15 @@ def anomaly_multi_method():
         rows = body.get('rows', [])
         columns = body.get('columns', [])  # specific columns to analyze, or all numeric
         target_col = body.get('target_col')  # primary column for time-series chart
-        zscore_threshold = float(body.get('zscore_threshold', 3.0))
-        contamination = float(body.get('contamination', 0.05))  # expected anomaly fraction
+        try:
+            zscore_threshold = float(body.get('zscore_threshold', 3.0))
+            contamination = float(body.get('contamination', 0.05))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Anomaly thresholds must be numeric'}), 400
+        if not np.isfinite(zscore_threshold) or zscore_threshold <= 0:
+            return jsonify({'error': 'zscore_threshold must be finite and greater than zero'}), 400
+        if not np.isfinite(contamination) or not 0 < contamination <= 0.5:
+            return jsonify({'error': 'contamination must be greater than zero and at most 0.5'}), 400
 
         if not rows:
             return jsonify({'error': 'rows array required'}), 400
@@ -1207,8 +1214,9 @@ def anomaly_multi_method():
         if not numeric_cols:
             return jsonify({'error': 'No numeric columns found for anomaly detection'}), 400
 
-        # Cap for performance
+        # Cap for performance and normalize non-finite numeric values as missing.
         df = df.head(5000).copy()
+        df[numeric_cols] = df[numeric_cols].replace([np.inf, -np.inf], np.nan)
         n = len(df)
 
         # ── Method 1: Z-score ─────────────────────────────────────────────────
