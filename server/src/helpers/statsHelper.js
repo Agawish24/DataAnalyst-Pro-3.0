@@ -10,9 +10,14 @@ const toNumeric = (val) => {
 };
 
 const isDateLike = (vals) => {
-  const sample = vals.filter(v => v !== null && v !== undefined && v !== '').slice(0, 20);
-  if (!sample.length) return false;
-  const parseable = sample.filter(v => !isNaN(new Date(v).getTime()) && isNaN(Number(v)));
+  const nonEmpty = vals.filter(v => v !== null && v !== undefined && v !== '');
+  if (!nonEmpty.length) return false;
+  // Sample evenly across the column so a sorted/prefix-only upload does not
+  // misclassify a mixed or date-typed column based on its first 20 rows.
+  const sample = nonEmpty.length <= 20
+    ? nonEmpty
+    : Array.from({ length: 20 }, (_, i) => nonEmpty[Math.round(i * (nonEmpty.length - 1) / 19)]);
+  const parseable = sample.filter(v => Number.isFinite(new Date(v).getTime()) && !Number.isFinite(Number(v)));
   return parseable.length > sample.length * 0.7;
 };
 
