@@ -364,7 +364,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
   // 8. Fetch lineage info (non-blocking)
   let lineage = null;
   try {
-    const lin = await pool.query('SELECT * FROM lineage WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1', [datasetId]);
+    const lin = await pool.query('SELECT * FROM lineage_events WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1', [datasetId]);
     if (lin.rows.length) lineage = { event: lin.rows[0].event_type, timestamp: lin.rows[0].created_at, actor: lin.rows[0].actor };
   } catch {}
 
@@ -443,10 +443,19 @@ router.get('/suggestions/:datasetId', authenticate, async (req, res) => {
       [req.params.datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Not found' });
-    const schema = ds.rows[0].schema || {};
-    const cols = Object.keys(schema);
-    const numCols = cols.filter(c => ['numeric', 'float', 'integer', 'number'].includes(schema[c]));
-    const catCols = cols.filter(c => ['text', 'varchar', 'string', 'categorical'].includes(schema[c]));
+    const schema = ds.rows[0].schema || [];
+    // Dataset schemas are stored as [{ name, type }, ...]; retain compatibility
+    // with older object-shaped metadata without treating array indexes as columns.
+    const fields = Array.isArray(schema)
+      ? schema.filter(field => field && typeof field.name === 'string')
+      : Object.entries(schema).map(([name, type]) => ({ name, type }));
+    const cols = fields.map(field => field.name);
+    const numCols = fields
+      .filter(field => ['numeric', 'float', 'integer', 'number', 'double', 'decimal'].includes(String(field.type).toLowerCase()))
+      .map(field => field.name);
+    const catCols = fields
+      .filter(field => ['text', 'varchar', 'string', 'categorical', 'character'].includes(String(field.type).toLowerCase()))
+      .map(field => field.name);
     const suggestions = [
       `Why are there anomalies in ${numCols[0] || 'the main metric'}?`,
       `What are the top drivers of ${numCols[1] || numCols[0] || 'performance'}?`,
