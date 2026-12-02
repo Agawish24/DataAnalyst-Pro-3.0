@@ -338,11 +338,11 @@ async function ensureMissingTables() {
       notification_channel TEXT DEFAULT 'in_app', notification_config JSONB DEFAULT '{}'::jsonb,
       is_active BOOLEAN DEFAULT true, last_triggered TIMESTAMP,
       created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
-    `);
+    )`);
     await pool.query(`CREATE TABLE IF NOT EXISTS alert_triggers (
       id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
       triggered_at TIMESTAMP DEFAULT NOW(), value NUMERIC, details JSONB DEFAULT '{}'::jsonb
-    `);
+    )`);
     await pool.query(`CREATE TABLE IF NOT EXISTS webhooks (
       id SERIAL PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, method TEXT DEFAULT 'POST',
       event_type TEXT DEFAULT 'manual', threshold_column TEXT, threshold_value NUMERIC, threshold_operator TEXT,
@@ -352,19 +352,19 @@ async function ensureMissingTables() {
       shared BOOLEAN DEFAULT false, is_active BOOLEAN DEFAULT true, dataset_id INTEGER,
       last_triggered TIMESTAMP, trigger_count INTEGER DEFAULT 0,
       created_by INTEGER REFERENCES users(id), created_at TIMESTAMP DEFAULT NOW()
-    `);
+    )`);
     await pool.query(`CREATE TABLE IF NOT EXISTS alert_history (
       id SERIAL PRIMARY KEY, alert_id INTEGER REFERENCES alerts(id) ON DELETE CASCADE,
       webhook_id INTEGER REFERENCES webhooks(id) ON DELETE CASCADE, triggered_value NUMERIC,
       status TEXT DEFAULT 'sent', response_code INTEGER, narrative TEXT,
       metadata JSONB DEFAULT '{}'::jsonb, message TEXT,
       triggered_at TIMESTAMP DEFAULT NOW(), created_at TIMESTAMP DEFAULT NOW()
-    `);
+    )`);
     await pool.query(`CREATE TABLE IF NOT EXISTS lineage_events (
       id BIGSERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
       event_type TEXT NOT NULL, actor TEXT, metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    `);
+    )`);
     await pool.query('ALTER TABLE IF EXISTS public.api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP');
     await pool.query(`
       ALTER TABLE IF EXISTS public.webhooks ADD COLUMN IF NOT EXISTS rules JSONB DEFAULT '[]'::jsonb;
