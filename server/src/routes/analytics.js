@@ -65,11 +65,16 @@ router.post('/:datasetId/regression', authenticate, async (req, res) => {
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    const rows = await getDatasetRows(datasetId);
+    const sample = await getDatasetRows(datasetId, 5000, 'representative', true);
     const { x_column, y_column, target_column, target_col, feature_columns, feature_cols, target, features, ...rest } = req.body;
-    const payload = { ...rest, data: rows, target: target || y_column || target_column || target_col, features: features || feature_columns || feature_cols || (x_column ? [x_column] : undefined) };
+    const payload = { ...rest, data: sample.rows, target: target || y_column || target_column || target_col, features: features || feature_columns || feature_cols || (x_column ? [x_column] : undefined) };
     const response = await pyPost('/analytics/regression', payload, { timeout: 40000 });
-    res.json(response.data);
+    const { prediction_indices, ...result } = response.data;
+    const predictions = (result.predictions || []).map((prediction, index) => ({
+      ...prediction,
+      source_row_index: sample.sourceRowIndices[prediction_indices?.[index] ?? index] ?? null,
+    }));
+    res.json({ ...result, predictions, sample_strategy: 'deterministic representative sample across the full dataset' });
   } catch (err) {
     return respondPythonError(res, err);
   }
@@ -85,9 +90,14 @@ router.post('/:datasetId/clustering', authenticate, async (req, res) => {
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    const rows = await getDatasetRows(datasetId);
-    const response = await pyPost('/analytics/clustering', { ...req.body, data: rows }, { timeout: 40000 });
-    res.json(response.data);
+    const sample = await getDatasetRows(datasetId, 5000, 'representative', true);
+    const response = await pyPost('/analytics/clustering', { ...req.body, data: sample.rows }, { timeout: 40000 });
+    const { sample_indices, ...result } = response.data;
+    const samplePoints = (result.sample_points || []).map((point, index) => ({
+      ...point,
+      source_row_index: sample.sourceRowIndices[sample_indices?.[index] ?? index] ?? null,
+    }));
+    res.json({ ...result, sample_points: samplePoints, sample_strategy: 'deterministic representative sample across the full dataset' });
   } catch (err) {
     return respondPythonError(res, err);
   }
