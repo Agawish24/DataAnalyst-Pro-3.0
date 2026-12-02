@@ -22,33 +22,56 @@ const MODEL_META = {
   'Lasso Regression':    { icon: '🧮', color: '#14b8a6', desc: 'L1-regularised; promotes sparse feature sets' },
 };
 
-const SCORE_COLOR = s => s >= 0.85 ? '#10b981' : s >= 0.70 ? '#f59e0b' : '#ef4444';
+const formatModelScore = (score, metric = 'accuracy') => {
+  if (score === null || score === undefined || !Number.isFinite(Number(score))) return 'failed';
+  return metric === 'accuracy' ? `${(Number(score) * 100).toFixed(1)}%` : Number(score).toFixed(3);
+};
+
+const SCORE_COLOR = (score, metric = 'accuracy') => {
+  if (score === null || score === undefined || !Number.isFinite(Number(score))) return '#6b7280';
+  if (metric === 'accuracy') return score >= 0.85 ? '#10b981' : score >= 0.70 ? '#f59e0b' : '#ef4444';
+  return score >= 0.70 ? '#10b981' : score >= 0.30 ? '#f59e0b' : '#ef4444';
+};
 const sel = { width: '100%', background: '#0d0d1a', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, color: '#e2e8f0', padding: '10px 14px', fontSize: 14 };
 
 // ── Model comparison bar chart ────────────────────────────────────────────────
 const ModelChart = ({ allScores, bestModel, metric }) => {
   const sorted = Object.entries(allScores || {})
-    .filter(([, v]) => v !== null)
-    .sort(([, a], [, b]) => b - a);
+    .filter(([, value]) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+    .sort(([, a], [, b]) => Number(b) - Number(a));
   if (!sorted.length) return null;
 
+  const isAccuracy = metric === 'accuracy';
+  const values = sorted.map(([, value]) => isAccuracy ? Number(value) * 100 : Number(value));
+  const minValue = Math.min(0, ...values);
+  const maxValue = Math.max(0, ...values);
+  const padding = Math.max(0.05, (maxValue - minValue) * 0.1);
+  const xMin = isAccuracy ? 0 : minValue - padding;
+  const xMax = isAccuracy ? Math.min(100, maxValue + 5) : maxValue + padding;
+
   const data = {
-    labels: sorted.map(([n]) => n),
+    labels: sorted.map(([name]) => name),
     datasets: [{
-      label: metric === 'accuracy' ? 'Accuracy (%)' : 'R² Score (%)',
-      data: sorted.map(([, v]) => parseFloat((v * 100).toFixed(2)),),
-      backgroundColor: sorted.map(([n]) => n === bestModel ? 'rgba(99,102,241,0.8)' : 'rgba(99,102,241,0.25)'),
-      borderColor: sorted.map(([n]) => n === bestModel ? '#6366f1' : 'rgba(99,102,241,0.4)'),
-      borderWidth: sorted.map(([n]) => n === bestModel ? 2 : 1),
+      label: isAccuracy ? 'Accuracy (%)' : 'R² score',
+      data: values,
+      backgroundColor: sorted.map(([name]) => name === bestModel ? 'rgba(99,102,241,0.8)' : 'rgba(99,102,241,0.25)'),
+      borderColor: sorted.map(([name]) => name === bestModel ? '#6366f1' : 'rgba(99,102,241,0.4)'),
+      borderWidth: sorted.map(([name]) => name === bestModel ? 2 : 1),
       borderRadius: 5,
     }],
   };
-  const max = Math.max(0, ...sorted.map(([, v]) => v * 100)) + 5;
   const options = {
     responsive: true, maintainAspectRatio: false, indexAxis: 'y',
-    plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => ` ${ctx.parsed.x.toFixed(1)}%` } } },
+    plugins: {
+      legend: { display: false },
+      tooltip: { callbacks: { label: ctx => isAccuracy ? ` ${ctx.parsed.x.toFixed(1)}%` : ` R² ${ctx.parsed.x.toFixed(3)}` } },
+    },
     scales: {
-      x: { min: 0, max: Math.min(100, max), ticks: { color: '#6b7280', font: { size: 11 }, callback: v => v + '%' }, grid: { color: 'rgba(255,255,255,0.05)' } },
+      x: {
+        min: xMin, max: xMax,
+        ticks: { color: '#6b7280', font: { size: 11 }, callback: value => isAccuracy ? `${value}%` : Number(value).toFixed(2) },
+        grid: { color: 'rgba(255,255,255,0.05)' },
+      },
       y: { ticks: { color: '#9ca3af', font: { size: 12 } }, grid: { display: false } },
     },
   };
@@ -84,10 +107,12 @@ const FeatureChart = ({ featureImportance }) => {
 };
 
 // ── Per-model CV detail card ──────────────────────────────────────────────────
-const ModelDetailCard = ({ name, score, detail, isWinner }) => {
+const ModelDetailCard = ({ name, score, detail, isWinner, metric }) => {
   const [open, setOpen] = useState(false);
   const meta = MODEL_META[name] || { icon: '🤖', color: '#6b7280', desc: '' };
-  const pct = score !== null ? score * 100 : 0;
+  const validScore = score !== null && score !== undefined && Number.isFinite(Number(score));
+  const isAccuracy = metric === 'accuracy';
+  const pct = validScore && isAccuracy ? Number(score) * 100 : 0;
   return (
     <div style={{ padding: '13px 16px', borderBottom: '1px solid rgba(255,255,255,0.04)', background: isWinner ? 'rgba(99,102,241,0.05)' : 'transparent' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -102,8 +127,8 @@ const ModelDetailCard = ({ name, score, detail, isWinner }) => {
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ color: score !== null ? SCORE_COLOR(score) : '#6b7280', fontWeight: 700, fontSize: 16 }}>
-            {score !== null ? pct.toFixed(1) + '%' : 'failed'}
+          <span style={{ color: validScore ? SCORE_COLOR(Number(score), metric) : '#6b7280', fontWeight: 700, fontSize: 16 }}>
+            {formatModelScore(score, metric)}
           </span>
           {detail?.cv_scores && (
             <button onClick={() => setOpen(!open)} style={{ background: 'none', border: 'none', color: '#4b5563', cursor: 'pointer', padding: 2 }}>
@@ -112,20 +137,27 @@ const ModelDetailCard = ({ name, score, detail, isWinner }) => {
           )}
         </div>
       </div>
-      <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 4, height: 6 }}>
-        <div style={{ width: `${Math.max(0, Math.min(100, pct))}%`, height: '100%', borderRadius: 4, background: score !== null ? meta.color : '#374151', transition: 'width 0.6s' }} />
-      </div>
+      {isAccuracy && (
+        <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 4, height: 6 }}>
+          <div style={{ width: `${Math.max(0, Math.min(100, pct))}%`, height: '100%', borderRadius: 4, background: validScore ? meta.color : '#374151', transition: 'width 0.6s' }} />
+        </div>
+      )}
       {open && detail?.cv_scores && (
         <div style={{ marginTop: 10, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 8 }}>
           <div style={{ color: '#6b7280', fontSize: 11, marginBottom: 6 }}>{detail.cv_folds}-fold CV scores:</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {detail.cv_scores.map((s, i) => (
-              <span key={i} style={{ background: `${SCORE_COLOR(s)}18`, color: SCORE_COLOR(s), padding: '2px 9px', borderRadius: 8, fontSize: 12, fontWeight: 600 }}>
-                Fold {i + 1}: {(s * 100).toFixed(1)}%
+            {detail.cv_scores.map((value, i) => (
+              <span key={i} style={{ background: `${SCORE_COLOR(value, metric)}18`, color: SCORE_COLOR(value, metric), padding: '2px 9px', borderRadius: 8, fontSize: 12, fontWeight: 600 }}>
+                Fold {i + 1}: {formatModelScore(value, metric)}
               </span>
             ))}
           </div>
-          {detail.std && <div style={{ color: '#4b5563', fontSize: 11, marginTop: 6 }}>Std Dev: ±{(detail.std * 100).toFixed(2)}% — {detail.std < 0.03 ? 'stable' : detail.std < 0.07 ? 'moderate variance' : 'high variance'}</div>}
+          {detail.std !== null && detail.std !== undefined && (
+            <div style={{ color: '#4b5563', fontSize: 11, marginTop: 6 }}>
+              Std Dev: ±{isAccuracy ? `${(detail.std * 100).toFixed(2)} percentage points` : Number(detail.std).toFixed(3)}
+              {' — '}{detail.std < 0.03 ? 'stable' : detail.std < 0.07 ? 'moderate variance' : 'high variance'}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -201,7 +233,7 @@ export default function AutoML() {
       setResult(r.data);
       loadHistory();
       const n = r.data.models_compared || Object.keys(r.data.all_scores || {}).length;
-      toast.success(`Best: ${r.data.best_model} · ${(r.data.best_score * 100).toFixed(1)}% · ${n} models compared`);
+      toast.success(`Best: ${r.data.best_model} · ${formatModelScore(r.data.best_score, r.data.metric)} · ${n} models compared`);
     } catch (e) {
       toast.error(e.response?.data?.error || 'AutoML failed — Python service may be unavailable');
     } finally { setRunning(false); }
@@ -351,7 +383,7 @@ export default function AutoML() {
                     <div style={{ color: '#e2e8f0', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.dataset_name} → {h.target_col}</div>
                     <div style={{ color: '#4b5563', fontSize: 11 }}>{MODEL_META[h.best_model]?.icon} {h.best_model} · {new Date(h.created_at).toLocaleDateString()}</div>
                   </div>
-                  <span style={{ color: SCORE_COLOR(h.best_score), fontWeight: 700, fontSize: 13, flexShrink: 0 }}>{(h.best_score * 100).toFixed(1)}%</span>
+                  <span style={{ color: SCORE_COLOR(h.best_score, h.results?.metric || (h.task_type === 'classification' ? 'accuracy' : 'r2')), fontWeight: 700, fontSize: 13, flexShrink: 0 }}>{formatModelScore(h.best_score, h.results?.metric || (h.task_type === 'classification' ? 'accuracy' : 'r2'))}</span>
                 </div>
               ))}
             </div>
@@ -370,9 +402,9 @@ export default function AutoML() {
                 </div>
                 <div style={{ color: '#9ca3af', fontSize: 13, marginTop: 2 }}>
                   Best model · {result.task_type} · {result.metric === 'accuracy' ? 'Accuracy' : 'R² Score'}:{' '}
-                  <strong style={{ color: SCORE_COLOR(result.best_score), fontSize: 20 }}>{(result.best_score * 100).toFixed(1)}%</strong>
+                  <strong style={{ color: SCORE_COLOR(result.best_score, result.metric), fontSize: 20 }}>{formatModelScore(result.best_score, result.metric)}</strong>
                   {result.winner_gap != null && (
-                    <span style={{ marginLeft: 10, color: '#6b7280', fontSize: 12 }}>+{(result.winner_gap * 100).toFixed(1)}pp ahead of runner-up</span>
+                    <span style={{ marginLeft: 10, color: '#6b7280', fontSize: 12 }}>{result.metric === 'accuracy' ? `+${(result.winner_gap * 100).toFixed(1)}pp` : `+${Number(result.winner_gap).toFixed(3)} R²`} ahead of runner-up</span>
                   )}
                 </div>
                 <div style={{ color: '#4b5563', fontSize: 11, marginTop: 4 }}>
@@ -426,7 +458,7 @@ export default function AutoML() {
                   {Object.entries(result.all_scores || {})
                     .sort(([, a], [, b]) => (b || 0) - (a || 0))
                     .map(([name, score]) => (
-                      <ModelDetailCard key={name} name={name} score={score}
+                      <ModelDetailCard key={name} name={name} score={score} metric={result.metric}
                         detail={result.model_details?.[name]}
                         isWinner={name === result.best_model} />
                     ))}
@@ -508,7 +540,7 @@ export default function AutoML() {
                       <div style={{ color: '#6ee7b7', fontWeight: 700, fontSize: 12, marginBottom: 3 }}>Lineage Event Recorded</div>
                       <div style={{ color: '#9ca3af', fontSize: 12, lineHeight: 1.6 }}>
                         Run executed on <strong style={{ color: '#d1d5db' }}>{result.governance.dataset_name || result.governance.datasets?.map(d => d.name).join(' + ')}</strong>{result.governance.dataset_version ? ` v${result.governance.dataset_version}` : ''} at <strong style={{ color: '#d1d5db' }}>{result.governance.run_at_display || result.governance.run_at}</strong>.
-                        Winner: <strong style={{ color: '#d1d5db' }}>{result.best_model}</strong> · {result.metric} = {(result.best_score * 100).toFixed(1)}%.
+                        Winner: <strong style={{ color: '#d1d5db' }}>{result.best_model}</strong> · {result.metric} = {formatModelScore(result.best_score, result.metric)}.
                       </div>
                     </div>
                   </div>
