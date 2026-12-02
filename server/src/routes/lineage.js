@@ -424,6 +424,11 @@ ${lineageSummary ? `Additional context: ${lineageSummary}` : ''}
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/:datasetId/annotations', authenticate, async (req, res) => {
   try {
+    const access = await pool.query(
+      'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!access.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
     const { nodeId } = req.query;
     const base = `SELECT la.*, u.name as user_name, u.email as user_email
       FROM lineage_annotations la LEFT JOIN users u ON la.user_id=u.id
@@ -432,23 +437,18 @@ router.get('/:datasetId/annotations', authenticate, async (req, res) => {
       ? await pool.query(base + ' AND la.node_id=$2 ORDER BY la.created_at DESC', [req.params.datasetId, nodeId])
       : await pool.query(base + ' ORDER BY la.created_at DESC', [req.params.datasetId]);
     res.json(r.rows);
-  } catch (err) {
-    // Table may not exist yet — return empty array gracefully
-    res.json([]);
-  }
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 router.post('/:datasetId/annotations', authenticate, async (req, res) => {
   try {
     const { nodeId, nodeLabel, content, annotationType = 'comment' } = req.body;
     if (!content?.trim()) return res.status(400).json({ error: 'Content required' });
-    // Ensure table exists
-    await pool.query(`CREATE TABLE IF NOT EXISTS lineage_annotations (
-      id SERIAL PRIMARY KEY, dataset_id INTEGER, node_id TEXT, node_label TEXT,
-      annotation_type TEXT DEFAULT 'comment', content TEXT NOT NULL,
-      user_id INTEGER REFERENCES users(id), status TEXT DEFAULT 'open',
-      created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW()
-    )`);
+    const access = await pool.query(
+      'SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+      [req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!access.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
     const r = await pool.query(
       'INSERT INTO lineage_annotations (dataset_id, node_id, node_label, annotation_type, content, user_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
       [req.params.datasetId, nodeId, nodeLabel, annotationType, content.trim(), req.user.id]
@@ -464,14 +464,18 @@ router.put('/annotations/:id', authenticate, async (req, res) => {
     if (content) { fields.push(`content=$${idx.length + 1}`); vals.push(content); idx.push(content); }
     if (status) { fields.push(`status=$${idx.length + 1}`); vals.push(status); idx.push(status); }
     fields.push('updated_at=NOW()');
-    await pool.query(`UPDATE lineage_annotations SET ${fields.join(',')} WHERE id=$1`, [req.params.id, ...vals]);
+    if (!fields.length) return res.status(400).json({ error: 'No valid annotation fields supplied' });
+    await pool.query(
+      `UPDATE lineage_annotations SET ${fields.join(',')} WHERE id=$1 AND (user_id=${idx.length + 1} OR ${idx.length + 2}='admin')`,
+      [...idx, req.user.id, req.user.role]
+    );
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 router.delete('/annotations/:id', authenticate, async (req, res) => {
   try {
-    await pool.query('DELETE FROM lineage_annotations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    await pool.query('DELETE FROM lineage_annotations WHERE id=$1 AND (user_id=$2 OR $3=\'admin\')', [req.params.id, req.user.id, req.user.role]);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
