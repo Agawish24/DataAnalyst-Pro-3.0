@@ -324,6 +324,14 @@ async function ensureMissingTables() {
       email_verified BOOLEAN DEFAULT false, verification_token TEXT,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS saved_charts (
+      id SERIAL PRIMARY KEY, name TEXT NOT NULL,
+      dataset_id INTEGER, dataset_name TEXT,
+      config JSONB DEFAULT '{}'::jsonb, filters JSONB DEFAULT '[]'::jsonb,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      lineage_snapshot JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`);
     await pool.query(`CREATE TABLE IF NOT EXISTS audit_logs (
       id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
       action TEXT NOT NULL, resource_type TEXT, resource_id TEXT,
