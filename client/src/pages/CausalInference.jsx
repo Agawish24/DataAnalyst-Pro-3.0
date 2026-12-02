@@ -98,7 +98,9 @@ export default function CausalInference() {
             {[
               { label: 'Naive ATE', val: result.ate_estimates?.naive_ate?.toFixed(4), color: '#6366f1' },
               { label: 'IPW ATE', val: result.ate_estimates?.ipw_ate?.toFixed(4), color: '#8b5cf6' },
-              { label: '95% CI', val: `[${result.confidence_interval?.lower?.toFixed(3)}, ${result.confidence_interval?.upper?.toFixed(3)}]`, color: '#6b7280' },
+              { label: '95% CI', val: result.confidence_interval?.lower != null && result.confidence_interval?.upper != null
+                ? `[${result.confidence_interval.lower.toFixed(3)}, ${result.confidence_interval.upper.toFixed(3)}]`
+                : 'Unavailable', color: '#6b7280' },
               { label: 'Direction', val: result.effect_direction, color: dirColor },
             ].map(({ label, val, color }) => (
               <div key={label} style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10, padding: 16, textAlign: 'center' }}>
