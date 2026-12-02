@@ -29,6 +29,13 @@ const getOwnedDataset = async (req, datasetId, queryable = pool, lock = false) =
 
 const MAX_ROWS_CLEANING = 50000;
 
+const sendCleaningError = (res, err, fallback = 'Unable to complete cleaning request') => {
+  const status = err.statusCode || 500;
+  res.status(status).json({
+    error: status < 500 ? err.message : fallback,
+  });
+};
+
 const getTableRows = async (datasetId, queryable = pool) => {
   const count = await queryable.query(`SELECT COUNT(*) as cnt FROM "data_${datasetId}"`);
   const totalRows = parseInt(count.rows[0].cnt);
@@ -219,7 +226,7 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
     }
     res.json({ before, after: rows.length, removed: before - rows.length, preview: rows.slice(0, 10) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendCleaningError(res, err, 'Unable to preview cleaning operation');
   }
 });
 
@@ -232,7 +239,9 @@ router.get('/:datasetId/scan', authenticate, async (req, res) => {
     if (access.error) return res.status(access.status).json({ error: access.error });
     const rows = await getTableRows(datasetId);
     res.json(getDataQuality(rows));
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    sendCleaningError(res, err, 'Unable to scan dataset quality');
+  }
 });
 
 // Quality report
@@ -245,7 +254,7 @@ router.get('/:datasetId/quality', authenticate, async (req, res) => {
     const rows = await getTableRows(datasetId);
     res.json(getDataQuality(rows));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendCleaningError(res, err, 'Unable to load dataset quality');
   }
 });
 
