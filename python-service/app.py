@@ -1467,6 +1467,8 @@ def explain():
         y = df[target_col].copy()
         categorical_cols = list(X.select_dtypes(include=['object', 'category', 'bool']).columns)
         numeric_cols = [col for col in feature_cols if col not in categorical_cols]
+        for col in categorical_cols:
+            X[col] = X[col].map(lambda value: str(value) if pd.notna(value) else np.nan)
         for col in numeric_cols:
             X[col] = pd.to_numeric(X[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
         empty_features = [col for col in feature_cols if X[col].isna().all()]
