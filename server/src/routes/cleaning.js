@@ -118,7 +118,50 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
       case 'drop_missing_rows': rows = dropMissingRows(rows, parameters.columns || []); break;
       case 'normalize': rows = normalizeColumn(rows, parameters.column, parameters.method || 'minmax'); break;
       case 'trim_strings': rows = trimStrings(rows); break;
-      case 'rename_columns': rows = renameColumns(rows, parameters.mapping || {}); break;
+      case 'rename_columns': {
+        const mapping = parameters.mapping || {};
+        if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+          const err = new Error('Column mapping must be an object');
+          err.statusCode = 400;
+          throw err;
+        }
+        const schemaResult = await client.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name <> 'row_index'",
+          [`data_${datasetId}`]
+        );
+        const existingColumns = new Set(schemaResult.rows.map(row => row.column_name));
+        const entries = Object.entries(mapping).filter(([source, target]) => source !== target && target !== undefined && target !== null && String(target).trim() !== '');
+        const targets = new Set();
+        for (const [source, targetValue] of entries) {
+          const target = String(targetValue).trim();
+          if (!existingColumns.has(source)) {
+            const err = new Error(`Source column "${source}" does not exist`);
+            err.statusCode = 400;
+            throw err;
+          }
+          try { quotePgIdentifier(target); } catch {
+            const err = new Error(`Invalid destination column name for "${source}"`);
+            err.statusCode = 400;
+            throw err;
+          }
+          if (targets.has(target) || (existingColumns.has(target) && !entries.some(([otherSource]) => otherSource === target))) {
+            const err = new Error(`Destination column "${target}" already exists or is duplicated`);
+            err.statusCode = 400;
+            throw err;
+          }
+          targets.add(target);
+        }
+        // Rename the physical PostgreSQL columns in the same transaction as
+        // the rewritten rows; otherwise INSERT would target nonexistent names.
+        for (const [source, targetValue] of entries) {
+          const target = String(targetValue).trim();
+          await client.query(
+            `ALTER TABLE "data_${datasetId}" RENAME COLUMN ${quotePgIdentifier(source)} TO ${quotePgIdentifier(target)}`
+          );
+        }
+        rows = renameColumns(rows, Object.fromEntries(entries.map(([source, target]) => [source, String(target).trim()])));
+        break;
+      }
       case 'remove_outliers': rows = removeOutliers(rows, parameters.column, parseFloat(parameters.threshold) || 3); break;
       case 'convert_type': rows = convertType(rows, parameters.column, parameters.targetType || 'text'); break;
       case 'standardize_categories': rows = standardizeCategories(rows, parameters.column, parameters.caseMode || 'title', parameters.mapping || {}); break;
