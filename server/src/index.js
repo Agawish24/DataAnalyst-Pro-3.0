@@ -335,6 +335,14 @@ async function ensureMissingTables() {
       results JSONB DEFAULT '{}', total_ms INTEGER,
       created_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query('ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS rows_returned INTEGER DEFAULT 0');
+    await pool.query(`CREATE TABLE IF NOT EXISTS api_usage_log (
+      id SERIAL PRIMARY KEY, api_key_id INTEGER REFERENCES api_keys(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL, dataset_id INTEGER REFERENCES datasets(id) ON DELETE SET NULL,
+      rows_returned INTEGER DEFAULT 0, status_code INTEGER,
+      ip_address TEXT, duration_ms INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT NOW()
+    )`);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_api_usage_log_key_created ON api_usage_log(api_key_id, created_at DESC)');
     await pool.query(`CREATE TABLE IF NOT EXISTS lineage_annotations (
       id SERIAL PRIMARY KEY, dataset_id INTEGER, node_id TEXT, node_label TEXT,
       annotation_type TEXT DEFAULT 'comment', content TEXT NOT NULL,
