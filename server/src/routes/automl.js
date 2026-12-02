@@ -216,14 +216,38 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const allRows = sourceData.map(source => source.rows);
     const sourceRowsTotal = sourceData.map(source => source.totalRows);
 
-    // Union-stack datasets (column superset — works when schemas differ)
+    // Union-stack all sources, or perform a true inner join across every
+    // selected dataset. Preserve duplicate-key matches (many-to-many) instead
+    // of silently overwriting them in a single-row lookup.
     let merged;
     if (join_key) {
-      const lookup = {};
-      allRows[1].forEach(r => { if (r[join_key] != null) lookup[String(r[join_key])] = r; });
-      merged = allRows[0].map(row => ({ ...row, ...(lookup[String(row[join_key])] || {}) })).filter(r => r[target_col] != null);
+      if (allRows.some(rows => rows.length && !Object.prototype.hasOwnProperty.call(rows[0], join_key))) {
+        return res.status(400).json({ error: `Join key "${join_key}" must exist in every source dataset` });
+      }
+      merged = allRows[0].filter(row => row[join_key] != null);
+      for (let sourceIndex = 1; sourceIndex < allRows.length && merged.length; sourceIndex++) {
+        const lookup = new Map();
+        for (const sourceRow of allRows[sourceIndex]) {
+          const key = sourceRow[join_key];
+          if (key === null || key === undefined) continue;
+          const normalizedKey = String(key);
+          if (!lookup.has(normalizedKey)) lookup.set(normalizedKey, []);
+          lookup.get(normalizedKey).push(sourceRow);
+        }
+        const joined = [];
+        for (const baseRow of merged) {
+          const matches = lookup.get(String(baseRow[join_key])) || [];
+          for (const match of matches) {
+            joined.push({ ...baseRow, ...match });
+            if (joined.length >= 3000) break;
+          }
+          if (joined.length >= 3000) break;
+        }
+        merged = joined;
+      }
+      merged = merged.filter(row => row[target_col] != null);
     } else {
-      merged = allRows.flat().filter(r => r[target_col] != null).slice(0, 3000);
+      merged = allRows.flat().filter(row => row[target_col] != null).slice(0, 3000);
     }
 
     if (merged.length < 20) return res.status(400).json({ error: 'Merged dataset has fewer than 20 valid rows — try union-stack mode (no join key) or check that the target column exists in both datasets' });
