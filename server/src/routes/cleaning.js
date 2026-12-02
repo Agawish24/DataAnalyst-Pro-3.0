@@ -185,7 +185,8 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
   } catch (err) {
     if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
     const status = err.statusCode || 500;
-    res.status(status).json({ error: err.code === 'DATASET_TOO_LARGE' ? err.message : 'Unable to apply cleaning operation' });
+    const message = status < 500 ? err.message : 'Unable to apply cleaning operation';
+    res.status(status).json({ error: message });
   } finally {
     if (client) client.release();
   }
