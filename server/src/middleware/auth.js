@@ -45,7 +45,7 @@ const authenticate = async (req, res, next) => {
       const result = await pool.query(
         `SELECT ak.*, u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role
          FROM api_keys ak JOIN users u ON ak.user_id=u.id
-         WHERE ak.is_active=true`
+         WHERE ak.is_active=true AND (ak.expires_at IS NULL OR ak.expires_at > NOW())`
       );
       const incomingHash = crypto.createHash('sha256').update(apiKey).digest('hex');
       let matchedRow = null;
