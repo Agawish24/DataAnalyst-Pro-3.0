@@ -127,8 +127,8 @@ router.post('/generate', authenticate, async (req, res) => {
   req.params = { datasetId: String(dsId) };
   req.body.title = title;
   try {
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]);
-    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [req.params.datasetId, req.user.id, req.user.role]);
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
     const { computeFullSummary } = require('../helpers/statsHelper');
     const { getDataQuality } = require('../helpers/dataClean');
     let profile;
@@ -151,8 +151,8 @@ router.post('/generate', authenticate, async (req, res) => {
 router.post('/dataset/:datasetId', authenticate, async (req, res) => {
   try {
     const { title, format = 'html' } = req.body;
-    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1', [req.params.datasetId]);
-    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+    const ds = await pool.query('SELECT * FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [req.params.datasetId, req.user.id, req.user.role]);
+    if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
 
     let profile;
     const cached = await pool.query('SELECT profile_data FROM data_profiles WHERE dataset_id=$1 ORDER BY generated_at DESC LIMIT 1', [req.params.datasetId]);

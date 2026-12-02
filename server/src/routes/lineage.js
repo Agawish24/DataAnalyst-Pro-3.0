@@ -70,8 +70,24 @@ const registerEdge = async (sourceId, targetId, edgeType, metadata = {}) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/nodes', authenticate, async (req, res) => {
   try {
-    const nodes = await pool.query('SELECT * FROM lineage_nodes ORDER BY created_at');
-    const edges = await pool.query('SELECT * FROM lineage_edges');
+    const nodes = await pool.query(
+      `SELECT ln.* FROM lineage_nodes ln
+       LEFT JOIN datasets d ON ln.node_type = 'dataset' AND ln.node_id::text = d.id::text
+       WHERE ln.node_type != 'dataset' OR d.uploaded_by = $1 OR $2 = 'admin'
+       ORDER BY ln.created_at`,
+      [req.user.id, req.user.role]
+    );
+    const edges = await pool.query(
+      `SELECT le.* FROM lineage_edges le
+       LEFT JOIN lineage_nodes sn ON le.source_node = sn.node_id
+       LEFT JOIN lineage_nodes tn ON le.target_node = tn.node_id
+       LEFT JOIN datasets ds ON (sn.node_type = 'dataset' AND sn.node_id::text = ds.id::text)
+                                 OR (tn.node_type = 'dataset' AND tn.node_id::text = ds.id::text)
+       WHERE (sn.node_type != 'dataset' OR ds.uploaded_by = $1 OR $2 = 'admin')
+         AND (tn.node_type != 'dataset' OR ds.uploaded_by = $1 OR $2 = 'admin')
+       ORDER BY le.id`,
+      [req.user.id, req.user.role]
+    );
     res.json({ nodes: nodes.rows, edges: edges.rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -87,7 +103,12 @@ router.get('/edges', authenticate, async (req, res) => {
        FROM lineage_edges le
        LEFT JOIN lineage_nodes sn ON le.source_node = sn.node_id
        LEFT JOIN lineage_nodes tn ON le.target_node = tn.node_id
-       ORDER BY le.id`
+       LEFT JOIN datasets ds ON (sn.node_type = 'dataset' AND sn.node_id::text = ds.id::text)
+                                 OR (tn.node_type = 'dataset' AND tn.node_id::text = ds.id::text)
+       WHERE (sn.node_type != 'dataset' OR ds.uploaded_by = $1 OR $2 = 'admin')
+         AND (tn.node_type != 'dataset' OR ds.uploaded_by = $1 OR $2 = 'admin')
+       ORDER BY le.id`,
+      [req.user.id, req.user.role]
     );
     res.json(edges.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -98,12 +119,19 @@ router.get('/edges', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/datasets', authenticate, async (req, res) => {
   try {
-    const datasets = await pool.query('SELECT id, name, row_count, created_at FROM datasets ORDER BY name');
-    const nodeCountsRes = await pool.query(
-      `SELECT ln.node_id, COUNT(*) as edge_count FROM lineage_edges le
-       JOIN lineage_nodes ln ON le.source_node = ln.node_id
-       WHERE ln.node_type = 'dataset' GROUP BY ln.node_id`
-    );
+    const datasets = await pool.query('SELECT id, name, row_count, created_at FROM datasets WHERE uploaded_by=$1 OR $2=\'admin\' ORDER BY name', [req.user.id, req.user.role]);
+    const datasetIds = datasets.rows.map(r => r.id);
+    let nodeCountsRes;
+    if (datasetIds.length > 0) {
+      nodeCountsRes = await pool.query(
+        `SELECT ln.node_id, COUNT(*) as edge_count FROM lineage_edges le
+         JOIN lineage_nodes ln ON le.source_node = ln.node_id
+         WHERE ln.node_type = 'dataset' AND ln.node_id = ANY($1) GROUP BY ln.node_id`,
+        [datasetIds]
+      );
+    } else {
+      nodeCountsRes = { rows: [] };
+    }
     const nodeCounts = {};
     nodeCountsRes.rows.forEach(r => { nodeCounts[r.node_id] = parseInt(r.edge_count); });
     res.json(datasets.rows.map(d => ({
@@ -466,8 +494,24 @@ router.post('/track', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/graph/all', authenticate, async (req, res) => {
   try {
-    const nodes = await pool.query('SELECT * FROM lineage_nodes ORDER BY created_at');
-    const edges = await pool.query('SELECT * FROM lineage_edges');
+    const nodes = await pool.query(
+      `SELECT ln.* FROM lineage_nodes ln
+       LEFT JOIN datasets d ON ln.node_type = 'dataset' AND ln.node_id::text = d.id::text
+       WHERE ln.node_type != 'dataset' OR d.uploaded_by = $1 OR $2 = 'admin'
+       ORDER BY ln.created_at`,
+      [req.user.id, req.user.role]
+    );
+    const edges = await pool.query(
+      `SELECT le.* FROM lineage_edges le
+       LEFT JOIN lineage_nodes sn ON le.source_node = sn.node_id
+       LEFT JOIN lineage_nodes tn ON le.target_node = tn.node_id
+       LEFT JOIN datasets ds ON (sn.node_type = 'dataset' AND sn.node_id::text = ds.id::text)
+                                 OR (tn.node_type = 'dataset' AND tn.node_id::text = ds.id::text)
+       WHERE (sn.node_type != 'dataset' OR ds.uploaded_by = $1 OR $2 = 'admin')
+         AND (tn.node_type != 'dataset' OR ds.uploaded_by = $1 OR $2 = 'admin')
+       ORDER BY le.id`,
+      [req.user.id, req.user.role]
+    );
     res.json({ nodes: nodes.rows, edges: edges.rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

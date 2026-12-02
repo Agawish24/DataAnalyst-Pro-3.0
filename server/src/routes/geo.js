@@ -40,14 +40,21 @@ router.post('/geojson', authenticate, async (req, res) => {
     if (!dataset_id) return res.status(400).json({ error: 'dataset_id required' });
 
     // Verify dataset ownership
-    const dsCheck = await pool.query(
-      `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
-      [dataset_id, req.user.id, req.user.role]
-    );
-    if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+        const dsCheck = await pool.query(
+          `SELECT id, schema FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
+          [dataset_id, req.user.id, req.user.role]
+        );
+        if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found' });
 
-    const latC = lat_col || 'lat'; const lngC = lng_col || 'lng';
-    const cols = [latC, lngC, value_col].filter(Boolean).map(c => `"${c}"`).join(', ');
+        const latC = lat_col || 'lat'; const lngC = lng_col || 'lng';
+        const schema = dsCheck.rows[0].schema || [];
+        const schemaColNames = Array.isArray(schema) ? schema.map(s => s.name) : Object.keys(schema || {});
+        const colsToValidate = [latC, lngC, value_col].filter(Boolean);
+        const invalidCols = colsToValidate.filter(c => !schemaColNames.includes(c));
+        if (invalidCols.length > 0) {
+          return res.status(400).json({ error: `Invalid column(s): ${invalidCols.join(', ')}` });
+        }
+        const cols = [latC, lngC, value_col].filter(Boolean).map(c => `"${c.replace(/"/g, '""')}"`).join(', ');
     const data = await pool.query(`SELECT ${cols} FROM data_${dataset_id} LIMIT 5000`).catch(() => ({ rows: [] }));
     const features = data.rows
       .map(row => ({

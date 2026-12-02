@@ -4,7 +4,7 @@ const { authenticate } = require('../middleware/auth');
 
 const router = express.Router();
 
-// Root GET — list all versions across datasets (for VersionControl page overview)
+// Root GET — list versions across datasets accessible to the user
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
@@ -12,7 +12,9 @@ router.get('/', authenticate, async (req, res) => {
        FROM dataset_versions v
        LEFT JOIN users u ON v.created_by = u.id
        LEFT JOIN datasets d ON v.dataset_id = d.id
-       ORDER BY v.created_at DESC LIMIT 50`
+       WHERE d.uploaded_by=$1 OR $2='admin'
+       ORDER BY v.created_at DESC LIMIT 50`,
+      [req.user.id, req.user.role]
     );
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }

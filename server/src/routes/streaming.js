@@ -4,6 +4,33 @@ const { authenticate } = require('../middleware/auth');
 
 const router = express.Router();
 
+// ── Secret redaction for streaming source configs ───────────────────────────
+// Never return credentials, tokens, passwords, or private keys in API responses.
+const SECRET_KEYS = new Set([
+  'password', 'passwd', 'pwd', 'secret', 'apikey', 'api_key', 'accesskey', 'access_key',
+  'secretkey', 'secret_key', 'privatekey', 'private_key', 'token', 'accesstoken',
+  'refreshtoken', 'clientsecret', 'client_secret', 'credentials', 'private_key',
+]);
+
+function redactSecrets(value) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(redactSecrets);
+  if (typeof value === 'object') {
+    const redacted = {};
+    for (const [k, v] of Object.entries(value)) {
+      const keyLower = k.toLowerCase();
+      if (SECRET_KEYS.has(keyLower) || keyLower.includes('password') || keyLower.includes('secret') || keyLower.includes('token') || keyLower.includes('key')) {
+        redacted[k] = '***REDACTED***';
+      } else {
+        redacted[k] = redactSecrets(v);
+      }
+    }
+    return redacted;
+  }
+  return value;
+}
+
 const mockGenerators = {
   sales: (i) => ({
     timestamp: new Date().toISOString(),
@@ -74,8 +101,8 @@ router.get('/types', authenticate, (req, res) => {
 
 router.get('/sources', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM streaming_sources ORDER BY created_at DESC');
-    res.json(r.rows);
+    const r = await pool.query('SELECT * FROM streaming_sources WHERE created_by=$1 ORDER BY created_at DESC', [req.user.id]);
+    res.json(r.rows.map(s => ({ ...s, config: redactSecrets(s.config) })));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -87,7 +114,7 @@ router.post('/sources', authenticate, async (req, res) => {
       'INSERT INTO streaming_sources (name, type, config, created_by) VALUES ($1,$2,$3,$4) RETURNING *',
       [name, type, JSON.stringify(config), req.user.id]
     );
-    res.status(201).json(r.rows[0]);
+    res.status(201).json({ ...r.rows[0], config: redactSecrets(r.rows[0].config) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

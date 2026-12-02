@@ -150,13 +150,13 @@ app.use('/api/causal', causalRouter);
 
 // ── Inline routes for missing top-level resources ─────────────────────────────
 
-const { authenticate } = require('./middleware/auth');
+const { authenticate, requireApiKeyScope } = require('./middleware/auth');
 const pool = require('./db/pool');
 const crypto = require('crypto');
 const { validateReadOnlySql } = require('./utils/sqlGuard');
 
 // GET /api/users — list all users (admin team management)
-app.get('/api/users', authenticate, async (req, res) => {
+app.get('/api/users', authenticate, requireApiKeyScope('admin'), async (req, res) => {
   try {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
     const r = await pool.query('SELECT id, name, email, role, created_at FROM users ORDER BY created_at DESC');
@@ -214,7 +214,7 @@ app.get('/api/api-keys', authenticate, async (req, res) => {
 });
 
 // POST /api/api-keys — create an API key
-app.post('/api/api-keys', authenticate, async (req, res) => {
+app.post('/api/api-keys', authenticate, requireApiKeyScope('admin'), async (req, res) => {
   try {
     const { name, permissions = ['read'], expires_at } = req.body;
     if (!name) return res.status(400).json({ error: 'name required' });
@@ -230,7 +230,7 @@ app.post('/api/api-keys', authenticate, async (req, res) => {
 });
 
 // DELETE /api/api-keys/:id
-app.delete('/api/api-keys/:id', authenticate, async (req, res) => {
+app.delete('/api/api-keys/:id', authenticate, requireApiKeyScope('admin'), async (req, res) => {
   try {
     await pool.query('UPDATE api_keys SET is_active=false WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
     res.json({ message: 'API key revoked' });
@@ -253,7 +253,7 @@ app.get('/api/cache/stats', authenticate, async (req, res) => {
 });
 
 // POST /api/cache/clear
-app.post('/api/cache/clear', authenticate, async (req, res) => {
+app.post('/api/cache/clear', authenticate, requireApiKeyScope('admin'), async (req, res) => {
   try {
     await pool.query('DELETE FROM cache_entries WHERE created_by=$1', [req.user.id]).catch(() => {});
     res.json({ message: 'Cache cleared' });

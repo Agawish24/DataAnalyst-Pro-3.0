@@ -4,8 +4,109 @@ const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { Pool: PgPool } = require('pg');
 const jwt = require('jsonwebtoken');
+const dns = require('dns');
+const net = require('net');
+const https = require('https');
 
 const router = express.Router();
+
+// ── SSRF protection for user-supplied URLs ────────────────────────────────
+// Private / reserved IP ranges that must never be reachable from user-supplied URLs.
+const PRIVATE_IPV4_PREFIXES = ['10.', '172.16.', '172.17.', '172.18.', '172.19.', '172.20.', '172.21.', '172.22.', '172.23.', '172.24.', '172.25.', '172.26.', '172.27.', '172.28.', '172.29.', '172.30.', '172.31.', '192.168.', '127.', '169.254.', '0.0.0.0'];
+const PRIVATE_IPV6_PREFIXES = ['::1', 'fc00:', 'fd00:', 'fe80:', '::ffff:127.0.0.1', '::ffff:10.', '::ffff:172.16.', '::ffff:192.168.'];
+
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    return PRIVATE_IPV4_PREFIXES.some(p => ip.startsWith(p));
+  }
+  if (net.isIPv6(ip)) {
+    return PRIVATE_IPV6_PREFIXES.some(p => ip.startsWith(p));
+  }
+  return true; // unknown — treat as unsafe
+}
+
+function validateSshUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    throw new Error('Invalid URL');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Only HTTPS URLs are allowed');
+  }
+  if (!parsed.hostname) {
+    throw new Error('URL must include a hostname');
+  }
+  // Resolve hostname to IP addresses
+  const addresses = dns.lookupSync(parsed.hostname, { all: true });
+  if (!addresses || addresses.length === 0) {
+    throw new Error('Unable to resolve hostname');
+  }
+  for (const addr of addresses) {
+    if (isPrivateIp(addr.address)) {
+      throw new Error('URL resolves to a private or internal address — not allowed');
+    }
+  }
+  return parsed;
+}
+
+// ── Validated HTTPS fetch with redirect pinning ─────────────────────────────
+// Prevents SSRF and DNS rebinding:
+// 1. Only HTTPS allowed.
+// 2. DNS resolved and every IP validated before connecting.
+// 3. Connection pinned to the first validated public IP via custom Agent.
+// 4. Redirects followed manually (maxRedirects: 0); each destination re-validated.
+// 5. Response size and timeouts bounded.
+async function fetchValidatedUrl(url, opts = {}) {
+  const maxRedirects = 10;
+  let currentUrl = url;
+  let redirectCount = 0;
+
+  while (true) {
+    // Validate URL structure, protocol, and DNS (rejects private IPs)
+    const parsed = validateSshUrl(currentUrl);
+
+    // Resolve hostname and pick the first non-private IP
+    const addresses = dns.lookupSync(parsed.hostname, { all: true });
+    if (!addresses || addresses.length === 0) {
+      throw new Error('Unable to resolve hostname');
+    }
+    const publicAddr = addresses.find(a => !isPrivateIp(a.address));
+    if (!publicAddr) {
+      throw new Error('All resolved addresses are private');
+    }
+    const validatedIp = publicAddr.address;
+
+    // Custom agent: pin connection to validated IP, preserve hostname for TLS SNI + Host header
+    const agent = new https.Agent({
+      lookup: (hostname, options, cb) => cb(null, validatedIp, 4),
+      servername: parsed.hostname,
+    });
+
+    const r = await axios(currentUrl, {
+      ...opts,
+      method: opts.method || 'GET',
+      httpsAgent: agent,
+      maxRedirects: 0, // no automatic redirect following — we handle it manually
+      timeout: opts.timeout || 15000,
+      maxContentLength: opts.maxContentLength || 10 * 1024 * 1024, // 10 MB cap
+    });
+
+    // Manual redirect handling: validate each destination before connecting
+    if (r.status >= 300 && r.status < 400 && r.headers.location) {
+      redirectCount++;
+      if (redirectCount > maxRedirects) {
+        throw new Error('Too many redirects');
+      }
+      const redirectUrl = new URL(r.headers.location, currentUrl).href;
+      currentUrl = redirectUrl;
+      continue;
+    }
+
+    return r;
+  }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Connection pool cache — reuse pools across requests, keyed by connector ID
@@ -298,8 +399,10 @@ const testConnection = async (type, config) => {
   }
   if (type === 'snowflake') return { ok: false, error: 'Snowflake requires a driver not available in this environment. Enable Demo Mode to explore sample Snowflake data.' };
   if (type === 'csv_url') {
-    try { const r = await axios.head(config.url, { timeout: 5000 }); return { ok: true, version: `HTTP ${r.status} · ${r.headers['content-type']}` }; }
-    catch (e) { return { ok: false, error: e.message }; }
+    try {
+      const r = await fetchValidatedUrl(config.url, { method: 'HEAD', timeout: 5000 });
+      return { ok: true, version: `HTTP ${r.status} · ${r.headers['content-type']}` };
+    } catch (e) { return { ok: false, error: e.message }; }
   }
   return { ok: false, error: `Unsupported connector type: ${type}` };
 };
@@ -310,35 +413,130 @@ const queryConnector = async (connector, sql) => {
 
   if (config.demo) return demoQuery(type, sql);
 
-  const clean = sql.trim().toUpperCase();
-  if (!clean.startsWith('SELECT') && !clean.startsWith('WITH') && !clean.startsWith('SHOW') && !clean.startsWith('DESCRIBE'))
+  // ── Read-only SQL validation ──────────────────────────────────────────
+  const clean = sql.trim();
+  const upper = clean.toUpperCase();
+
+  // Reject multiple statements (semicolon outside string literals is simplified here)
+  if (clean.includes(';')) {
+    throw new Error('Multiple statements are not allowed on external connectors');
+  }
+
+  // Must start with a read-only prefix
+  if (!upper.startsWith('SELECT') && !upper.startsWith('WITH') && !upper.startsWith('SHOW') && !upper.startsWith('DESCRIBE')) {
     throw new Error('Only SELECT / WITH / SHOW / DESCRIBE queries allowed on external connectors');
+  }
+
+  // Reject data-modifying CTEs: WITH ... INSERT/UPDATE/DELETE ...
+  const cteDmlPattern = /\bWITH\b[\s\S]*?\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|COPY|EXECUTE|CALL)\b/i;
+  if (cteDmlPattern.test(upper)) {
+    throw new Error('Data-modifying CTEs are not allowed on external connectors');
+  }
+
+  // Reject any destructive keyword anywhere in the statement
+  const destructivePattern = /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|COPY|EXECUTE|CALL)\b/i;
+  if (destructivePattern.test(upper)) {
+    throw new Error('Destructive statements are not allowed on external connectors');
+  }
 
   if (type === 'postgresql' || type === 'postgres') {
     const pg = getPgPool(connector.id, config);
-    const r = await pg.query(sql);
-    return r.rows;
+    // Run in a read-only transaction
+    await pg.query('BEGIN READ ONLY');
+    try {
+      const r = await pg.query(sql);
+      await pg.query('COMMIT');
+      return r.rows;
+    } catch (err) {
+      await pg.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
   }
   if (type === 'mysql') {
     const mysqlPool = getMysqlPool(connector.id, config);
-    const [rows] = await mysqlPool.execute(sql);
-    return rows;
+    // MySQL supports read-only transactions via START TRANSACTION READ ONLY
+    await mysqlPool.execute('START TRANSACTION READ ONLY');
+    try {
+      const [rows] = await mysqlPool.execute(sql);
+      await mysqlPool.execute('COMMIT');
+      return rows;
+    } catch (err) {
+      await mysqlPool.execute('ROLLBACK').catch(() => {});
+      throw err;
+    }
   }
   if (type === 'redshift') {
     const pg = getPgPool(`redshift_${connector.id}`, { ...config, port: config.port || 5439 });
-    const r = await pg.query(sql);
-    return r.rows;
+    await pg.query('BEGIN READ ONLY');
+    try {
+      const r = await pg.query(sql);
+      await pg.query('COMMIT');
+      return r.rows;
+    } catch (err) {
+      await pg.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
   }
   if (type === 'bigquery') {
+    // Local validation: BigQuery API can execute DML/DDL if service account has write perms.
+    // Enforce read-only at the application layer before sending to the API.
+    let bqClean = sql.trim().replace(/--[^\n\r]*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    bqClean = bqClean.toUpperCase();
+
+    // Reject destructive keywords anywhere (not just at start) — covers CTEs, nested queries, etc.
+    const destructivePattern = /\\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|COPY|EXECUTE|CALL)\\b/i;
+    if (destructivePattern.test(bqClean)) {
+      throw new Error('Destructive statements are not allowed for BigQuery');
+    }
+
+    // Must start with a read-only prefix after comment stripping
+    if (!bqClean.startsWith('SELECT') && !bqClean.startsWith('WITH')) {
+      throw new Error('Only SELECT / WITH queries allowed for BigQuery');
+    }
+    if (bqClean.includes(';')) {
+      throw new Error('Multiple statements are not allowed for BigQuery');
+    }    if (destructivePattern.test(bqClean)) {
+      throw new Error('Destructive statements are not allowed for BigQuery');
+    }
+
+    // Must start with a read-only prefix after comment stripping
+    if (!bqClean.startsWith('SELECT') && !bqClean.startsWith('WITH')) {
+      throw new Error('Only SELECT / WITH queries allowed for BigQuery');
+    }
+    if (bqClean.includes(';')) {
+      throw new Error('Multiple statements are not allowed for BigQuery');
+    }
+    if (destructivePattern.test(bqClean)) {
+      throw new Error('Destructive statements are not allowed for BigQuery');
+    }
+
+    // Must start with a read-only prefix after comment stripping
+    if (!bqClean.startsWith('SELECT') && !bqClean.startsWith('WITH')) {
+      throw new Error('Only SELECT / WITH queries allowed for BigQuery');
+    }
+    if (bqClean.includes(';')) {
+      throw new Error('Multiple statements are not allowed for BigQuery');
+    }
+    if (destructivePattern.test(bqClean)) {
+      throw new Error('Destructive statements are not allowed for BigQuery');
+    }
+
+    // Must start with a read-only prefix after comment stripping
+    if (!bqClean.startsWith('SELECT') && !bqClean.startsWith('WITH')) {
+      throw new Error('Only SELECT / WITH queries allowed for BigQuery');
+    }
+    if (bqClean.includes(';')) {
+      throw new Error('Multiple statements are not allowed for BigQuery');
+    }
     const token = await getBigQueryToken(config.keyFileContent);
-    const body = { query: sql, useLegacySql: false, timeoutMs: 30000 };
+    const body = { query: sql, useLegacySql: false, timeoutMs: 30000, maxResults: 10000 };
     if (config.defaultDataset) body.defaultDataset = { projectId: config.projectId, datasetId: config.defaultDataset };
-    const r = await axios.post(`https://bigquery.googleapis.com/bigquery/v2/projects/${config.projectId}/queries`, body, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, timeout: 35000 });
+    const r = await axios.post(`https://bigquery.googleapis.com/bigquery/v2/projects/${config.projectId}/queries`, body, { headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, timeout: 35000 });
     const fields = r.data.schema?.fields || [];
     return (r.data.rows || []).map(row => { const obj = {}; fields.forEach((f, i) => { obj[f.name] = row.f[i]?.v; }); return obj; });
   }
   if (type === 'csv_url') {
-    const r = await axios.get(config.url, { timeout: 15000, responseType: 'text' });
+    const r = await fetchValidatedUrl(config.url, { timeout: 15000, responseType: 'text' });
     const csvParser = require('csv-parser');
     const { Readable } = require('stream');
     const rows = [];
@@ -353,7 +551,7 @@ const queryConnector = async (connector, sql) => {
 // ═══════════════════════════════════════════════════════════════════════════
 router.get('/', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT id, name, type, status, last_tested, created_at, created_by, (config->>\'demo\')::boolean AS demo_mode FROM connectors ORDER BY created_at DESC');
+    const r = await pool.query('SELECT id, name, type, status, last_tested, created_at, created_by, (config->>\'demo\')::boolean AS demo_mode FROM connectors WHERE created_by=$1 OR $2=\'admin\' ORDER BY created_at DESC', [req.user.id, req.user.role]);
     res.json(r.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -376,7 +574,7 @@ router.post('/', authenticate, async (req, res) => {
 
 router.patch('/:id/demo', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM connectors WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM connectors WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
     const { enable } = req.body; // true = enable demo, false = disable
     const newConfig = { ...(r.rows[0].config || {}), demo: !!enable };
@@ -389,7 +587,7 @@ router.patch('/:id/demo', authenticate, async (req, res) => {
 
 router.post('/:id/test', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM connectors WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM connectors WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Connector not found' });
     const testResult = await testConnection(r.rows[0].type, r.rows[0].config);
     await pool.query('UPDATE connectors SET status=$1, last_tested=NOW() WHERE id=$2', [testResult.ok ? 'active' : 'error', req.params.id]);
@@ -403,7 +601,7 @@ router.post('/:id/query', authenticate, async (req, res) => {
     const limit  = Math.min(10000, Math.max(1, parseInt(req.query.limit  || req.body.limit)  || 500));
     const offset = Math.max(0, parseInt(req.query.offset || req.body.offset) || 0);
     if (!sql) return res.status(400).json({ error: 'sql is required' });
-    const r = await pool.query('SELECT * FROM connectors WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM connectors WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Connector not found' });
     const allRows = await queryConnector(r.rows[0], sql);
     const page = allRows.slice(offset, offset + limit);
@@ -425,7 +623,7 @@ router.post('/:id/import', authenticate, async (req, res) => {
   try {
     const { sql, name } = req.body;
     if (!sql || !name) return res.status(400).json({ error: 'sql and name are required' });
-    const r = await pool.query('SELECT * FROM connectors WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM connectors WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Connector not found' });
     const rows = await queryConnector(r.rows[0], sql);
     if (!rows.length) return res.status(400).json({ error: 'Query returned no rows — nothing to import' });
@@ -476,7 +674,7 @@ router.post('/:id/import', authenticate, async (req, res) => {
 
 router.get('/:id/schema', authenticate, async (req, res) => {
   try {
-    const r = await pool.query('SELECT * FROM connectors WHERE id=$1', [req.params.id]);
+    const r = await pool.query('SELECT * FROM connectors WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Connector not found' });
     const c = r.rows[0];
 

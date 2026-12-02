@@ -5,6 +5,37 @@ const pool = require('../db/pool');
 const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET;
 if (!JWT_SECRET) throw new Error('JWT_SECRET environment variable is not set');
 
+// Scope hierarchy: read < query < write < admin
+const SCOPE_RANK = { read: 0, query: 1, write: 2, admin: 3 };
+const METHOD_SCOPE = {
+  GET: 'read',
+  HEAD: 'read',
+  OPTIONS: 'read',
+  POST: 'write',
+  PUT: 'write',
+  PATCH: 'write',
+  DELETE: 'write',
+};
+
+function hasScope(keyScopes, required) {
+  if (!Array.isArray(keyScopes) || keyScopes.length === 0) keyScopes = ['read']; // backward compatible: empty scopes default to read
+  const keyRank = Math.max(...keyScopes.map(s => SCOPE_RANK[s] ?? -1));
+  const reqRank = SCOPE_RANK[required] ?? -1;
+  return keyRank >= reqRank;
+}
+
+// Middleware: enforce that an API-key-authenticated request carries the required scope.
+function requireApiKeyScope(requiredScope) {
+  return (req, res, next) => {
+    if (!req.apiKey || !req.apiKey.isApiKey) return next(); // not an API-key request — session auth handles its own checks
+    const scopes = req.apiKey.scopes || [];
+    if (!hasScope(scopes, requiredScope)) {
+      return res.status(403).json({ error: `Insufficient API key scope: ${requiredScope} required` });
+    }
+    next();
+  };
+}
+
 const authenticate = async (req, res, next) => {
   try {
     const apiKey = req.headers['x-api-key'];
@@ -28,13 +59,33 @@ const authenticate = async (req, res, next) => {
         return res.status(401).json({ error: 'Invalid or expired API key' });
       }
       const row = matchedRow;
+      const scopes = Array.isArray(row.scopes) ? row.scopes : (row.scopes ? String(row.scopes).split(',').map(s => s.trim()).filter(Boolean) : []);
+      // API-key authentication does NOT grant full user-session privileges.
+      // It is scoped to the key's declared permissions only.
       req.user = {
         id: row.user_id,
         name: row.user_name,
         email: row.user_email,
         role: row.user_role || 'analyst',
+        isApiKey: true,
+        scopes,
       };
-      req.apiKey = row;
+      req.apiKey = {
+        id: row.id,
+        userId: row.user_id,
+        scopes,
+        isApiKey: true,
+      };
+
+      // Enforce scope-based access control for API-key-authenticated requests.
+      // Scope hierarchy: read < query < write < admin (defined at module top).
+      const requiredScope = METHOD_SCOPE[req.method] || 'write';
+      const keyRank = Math.max(...scopes.map(s => SCOPE_RANK[s] ?? -1));
+      const reqRank = SCOPE_RANK[requiredScope] ?? -1;
+      if (keyRank < reqRank) {
+        return res.status(403).json({ error: `Insufficient API key scope: ${requiredScope} required for ${req.method} ${req.originalUrl}` });
+      }
+
       pool.query(
         'UPDATE api_keys SET last_used=NOW(), request_count=request_count+1 WHERE id=$1',
         [row.id]
@@ -54,6 +105,7 @@ const authenticate = async (req, res, next) => {
     );
     if (result.rows.length === 0) return res.status(401).json({ error: 'User not found' });
     req.user = result.rows[0];
+    req.user.isApiKey = false;
 
     // Enforce 2FA if enabled for the user
     const tfa = await pool.query('SELECT enabled FROM tfa_secrets WHERE user_id=$1', [req.user.id]);
@@ -79,4 +131,4 @@ const authorize = (...roles) => (req, res, next) => {
   next();
 };
 
-module.exports = { authenticate, authorize, JWT_SECRET };
+module.exports = { authenticate, authorize, JWT_SECRET, requireApiKeyScope, hasScope };

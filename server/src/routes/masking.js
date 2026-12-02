@@ -28,6 +28,9 @@ router.post('/', authenticate, async (req, res) => {
   if (!column_name || !mask_type) return res.status(400).json({ error: 'column_name and mask_type required' });
   const validTypes = ['email','phone','credit_card','name','partial','hash','redact','nullify','range'];
   if (!validTypes.includes(mask_type)) return res.status(400).json({ error: `mask_type must be one of: ${validTypes.join(', ')}` });
+  // Verify dataset ownership
+  const dsCheck = await pool.query('SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')', [dataset_id, req.user.id, req.user.role]);
+  if (!dsCheck.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
   try {
     await pool.query('DELETE FROM masking_rules WHERE dataset_id=$1 AND column_name=$2', [dataset_id, column_name]);
     const r = await pool.query(
@@ -116,6 +119,14 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
 
 router.delete('/:datasetId/:ruleId', authenticate, async (req, res) => {
   try {
+    // Verify dataset ownership and that the rule belongs to this dataset
+    const ruleCheck = await pool.query(
+      `SELECT mr.id FROM masking_rules mr
+       JOIN datasets d ON mr.dataset_id = d.id
+       WHERE mr.id=$1 AND mr.dataset_id=$2 AND (d.uploaded_by=$3 OR $4='admin')`,
+      [req.params.ruleId, req.params.datasetId, req.user.id, req.user.role]
+    );
+    if (!ruleCheck.rows.length) return res.status(404).json({ error: 'Rule not found or access denied' });
     await pool.query('DELETE FROM masking_rules WHERE id=$1 AND dataset_id=$2', [req.params.ruleId, req.params.datasetId]);
     res.json({ message: 'Rule deleted' });
   } catch (err) { res.status(500).json({ error: err.message }); }
