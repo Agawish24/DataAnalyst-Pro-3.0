@@ -6,6 +6,21 @@ const { pyPost, PYTHON_SERVICE, respondPythonError } = require('../utils/pythonC
 
 const router = express.Router();
 
+const MAX_PYTHON_PAYLOAD_BYTES = 8 * 1024 * 1024;
+const fitTrainingPayload = (payload, minimumRows = 20) => {
+  let rows = payload.data;
+  let fittedPayload = payload;
+  let bytes = Buffer.byteLength(JSON.stringify(fittedPayload), 'utf8');
+  while (bytes > MAX_PYTHON_PAYLOAD_BYTES && rows.length > minimumRows) {
+    const nextLength = Math.max(minimumRows, Math.floor(rows.length * 0.8));
+    if (nextLength === rows.length) break;
+    rows = rows.slice(0, nextLength);
+    fittedPayload = { ...payload, data: rows };
+    bytes = Buffer.byteLength(JSON.stringify(fittedPayload), 'utf8');
+  }
+  return { payload: fittedPayload, bytes, ok: bytes <= MAX_PYTHON_PAYLOAD_BYTES };
+};
+
 const pythonUnavailable = (res, reason = 'not configured') => {
   if (reason === 'not configured') {
     return res.status(503).json({ error: 'Python ML service not configured' });
@@ -139,10 +154,10 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const datasetName = metaResult.rows[0]?.name || `Dataset ${req.params.datasetId}`;
     const detectedTask = detectTaskType(rows, target_col, task_type);
     const runAt = new Date().toISOString();
+    const fitted = fitTrainingPayload({ data: rows, target_col, feature_cols, task_type: detectedTask });
+    if (!fitted.ok) return res.status(413).json({ error: 'Training payload exceeds the 8 MiB Python-service limit even after reducing the sample; select fewer columns or shorten text fields.' });
 
-    const pyRes = await pyPost('/automl', {
-      data: rows, target_col, feature_cols, task_type: detectedTask
-    }, { timeout: 230000 });
+    const pyRes = await pyPost('/automl', fitted.payload, { timeout: 230000 });
 
     const mlData = pyRes.data;
 
@@ -299,10 +314,10 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
 
     const detectedTask = detectTaskType(merged, target_col, task_type);
     const runAt = new Date().toISOString();
+    const fitted = fitTrainingPayload({ data: merged, target_col, feature_cols, task_type: detectedTask });
+    if (!fitted.ok) return res.status(413).json({ error: 'Merged training payload exceeds the 8 MiB Python-service limit even after reducing the sample; select fewer columns or shorten text fields.' });
 
-    const pyRes = await pyPost('/automl', {
-      data: merged, target_col, feature_cols, task_type: detectedTask
-    }, { timeout: 230000 });
+    const pyRes = await pyPost('/automl', fitted.payload, { timeout: 230000 });
 
     const mlData = pyRes.data;
     const datasetLabel = metas.join(' + ');
@@ -311,7 +326,9 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
     const governance = {
       datasets: parsedDatasetIds.map((id, i) => ({ id, name: metas[i] })),
       merge_strategy: join_key ? `inner join on "${join_key}"` : 'union-stack',
-      merged_rows: merged.length,
+      merged_rows: fitted.payload.data.length,
+      rows_before_payload_cap: merged.length,
+      payload_bytes: fitted.bytes,
       source_rows_total: sourceRowsTotal,
       rows_loaded_per_source: allRows.map(rows => rows.length),
       sampling: 'Deterministic pseudo-random sample of up to 2,000 rows per source, keyed by row_index and dataset ID; merged training data is capped at 3,000 rows',
