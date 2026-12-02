@@ -7,6 +7,23 @@ const { removeDuplicates, fillMissingValues, dropMissingRows, normalizeColumn, t
 const router = express.Router();
 
 const ALLOWED_PIPELINE_OPERATIONS = new Set(['remove_duplicates', 'fill_missing', 'drop_missing_rows', 'normalize', 'trim_strings']);
+const validateStepColumns = (step, rows) => {
+  const available = new Set(Object.keys(rows[0] || {}));
+  const requireColumn = column => {
+    if (typeof column !== 'string' || !column.trim()) throw new Error('A valid column is required for ' + step.operation);
+    if (rows.length && !available.has(column)) throw new Error('Column ' + column + ' does not exist for ' + step.operation);
+  };
+  const params = step.parameters || {};
+  if (step.operation === 'fill_missing' || step.operation === 'drop_missing_rows') {
+    if (params.columns !== undefined && !Array.isArray(params.columns)) throw new Error('columns must be an array');
+    for (const column of params.columns || []) requireColumn(column);
+    if (step.operation === 'fill_missing' && !['mean', 'median', 'mode', 'zero', 'drop'].includes(params.strategy || 'mean')) throw new Error('Unsupported missing-value strategy');
+  } else if (step.operation === 'normalize') {
+    requireColumn(params.column);
+    if (!['minmax', 'zscore'].includes(params.method || 'minmax')) throw new Error('Unsupported normalization method');
+  }
+};
+
 const validateSteps = (steps) => {
   if (!Array.isArray(steps)) return 'steps must be an array';
   for (let i = 0; i < steps.length; i++) {
@@ -119,6 +136,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
         const before = rows.length;
 
         for (const step of steps) {
+          validateStepColumns(step, rows);
           const { operation, parameters = {} } = step;
           if (operation === 'remove_duplicates') rows = removeDuplicates(rows);
           else if (operation === 'fill_missing') rows = fillMissingValues(rows, parameters.strategy || 'mean', parameters.columns || []);
