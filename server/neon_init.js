@@ -26,7 +26,7 @@ async function createSchema() {
 
   await q(`CREATE TABLE IF NOT EXISTS datasets (
     id SERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '',
-    filename TEXT, row_count INTEGER DEFAULT 0, schema JSONB DEFAULT '[]',
+    filename TEXT, row_count INTEGER DEFAULT 0, column_count INTEGER DEFAULT 0, schema JSONB DEFAULT '[]',
     uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     tags TEXT[] DEFAULT '{}', source TEXT DEFAULT 'upload',
     created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
