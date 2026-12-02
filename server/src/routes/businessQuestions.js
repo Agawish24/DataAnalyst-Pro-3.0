@@ -338,8 +338,16 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
   // 8. Fetch lineage info (non-blocking)
   let lineage = null;
   try {
-    const lin = await pool.query('SELECT * FROM lineage WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1', [datasetId]);
-    if (lin.rows.length) lineage = { event: lin.rows[0].event_type, timestamp: lin.rows[0].created_at, actor: lin.rows[0].actor };
+    const lin = await pool.query(
+      'SELECT event_type, actor, created_at, metadata FROM lineage_events WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1',
+      [datasetId]
+    );
+    if (lin.rows.length) lineage = {
+      event: lin.rows[0].event_type,
+      timestamp: lin.rows[0].created_at,
+      actor: lin.rows[0].actor,
+      metadata: lin.rows[0].metadata,
+    };
   } catch {}
 
   return {
