@@ -1462,6 +1462,8 @@ def explain():
         if task_type == 'classification':
             le_y = LabelEncoder()
             y_enc = le_y.fit_transform(y.astype(str))
+            if len(np.unique(y_enc)) < 2:
+                return jsonify({'error': 'Classification explanation requires at least two target classes'}), 400
             model = RandomForestClassifier(n_estimators=80, random_state=42)
         else:
             y_numeric = pd.to_numeric(y, errors='coerce')
