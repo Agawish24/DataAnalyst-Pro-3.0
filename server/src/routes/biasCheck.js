@@ -43,7 +43,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
       }
     }
 
-    const pyRes = await pyPost('/bias-check', { rows, target_col, protected_col, feature_cols, task_type, positive_class }, { timeout: 120000 });
+    const pyRes = await pyPost('/bias-check', { rows, target_col, protected_col, feature_cols, task_type, positive_class }, { timeout: 140000 });
     res.json({ ...pyRes.data, dataset: metaResult.rows[0]?.name });
   } catch (err) {
     return respondPythonError(res, err);
