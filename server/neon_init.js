@@ -259,6 +259,15 @@ async function createSchema() {
     created_at TIMESTAMP DEFAULT NOW()
   )`);
 
+  await q(`CREATE TABLE IF NOT EXISTS saved_charts (
+    id SERIAL PRIMARY KEY, name TEXT NOT NULL,
+    dataset_id INTEGER REFERENCES datasets(id) ON DELETE SET NULL,
+    dataset_name TEXT, config JSONB DEFAULT '{}', filters JSONB DEFAULT '[]',
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    lineage_snapshot JSONB DEFAULT '{}', created_at TIMESTAMP DEFAULT NOW()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_saved_charts_user_created ON saved_charts(user_id, created_at DESC)');
+
   await q(`CREATE TABLE IF NOT EXISTS lineage_events (
     id SERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
     event_type TEXT NOT NULL, actor TEXT, metadata JSONB DEFAULT '{}',
