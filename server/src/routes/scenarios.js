@@ -246,38 +246,53 @@ router.post('/run', authenticate, (req, res, next) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/:id/submit-approval', authenticate, async (req, res) => {
   try {
-    await pool.query(
-      `UPDATE scenarios SET status='pending_approval', updated_at=NOW() WHERE id=$1 AND created_by=$2`,
-      [req.params.id, req.user.id]
-    ).catch(() => {});
-    // Append audit trail entry
-    try {
-      await pool.query(
-        `UPDATE scenarios SET audit_trail = COALESCE(audit_trail,'[]'::jsonb) || $1::jsonb WHERE id=$2`,
-        [JSON.stringify([{ action: 'submitted_for_approval', user_id: req.user.id, at: new Date().toISOString() }]), req.params.id]
-      );
-    } catch { /* audit_trail column may not exist */ }
+    const auditEntry = JSON.stringify([{
+      action: 'submitted_for_approval',
+      user_id: req.user.id,
+      at: new Date().toISOString()
+    }]);
+    const result = await pool.query(
+      `UPDATE scenarios
+       SET status='pending_approval',
+           updated_at=NOW(),
+           audit_trail=COALESCE(audit_trail, '[]'::jsonb) || $1::jsonb
+       WHERE id=$2 AND created_by=$3
+       RETURNING id`,
+      [auditEntry, req.params.id, req.user.id]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: 'Scenario not found' });
     res.json({ message: 'Submitted for approval' });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to submit scenario for approval' });
+  }
 });
 
 router.post('/:id/approve', authenticate, async (req, res) => {
   try {
-    // Verify ownership or admin role
-    const ws = await pool.query('SELECT * FROM scenarios WHERE id=$1 AND (created_by=$2 OR $3=\'admin\')', [req.params.id, req.user.id, req.user.role]);
-    if (!ws.rows.length) return res.status(403).json({ error: 'Not authorized to approve this scenario' });
-    await pool.query(
-      `UPDATE scenarios SET status='approved', updated_at=NOW() WHERE id=$1`,
-      [req.params.id]
-    ).catch(() => {});
-    try {
-      await pool.query(
-        `UPDATE scenarios SET audit_trail = COALESCE(audit_trail,'[]'::jsonb) || $1::jsonb WHERE id=$2`,
-        [JSON.stringify([{ action: 'approved', user_id: req.user.id, at: new Date().toISOString() }]), req.params.id]
-      );
-    } catch { /* ignore */ }
+    const auditEntry = JSON.stringify([{
+      action: 'approved',
+      user_id: req.user.id,
+      at: new Date().toISOString()
+    }]);
+    const result = await pool.query(
+      `UPDATE scenarios
+       SET status='approved',
+           updated_at=NOW(),
+           audit_trail=COALESCE(audit_trail, '[]'::jsonb) || $1::jsonb
+       WHERE id=$2 AND (created_by=$3 OR $4='admin')
+       RETURNING id`,
+      [auditEntry, req.params.id, req.user.id, req.user.role]
+    );
+    if (!result.rows.length) {
+      const exists = await pool.query('SELECT 1 FROM scenarios WHERE id=$1', [req.params.id]);
+      return res.status(exists.rows.length ? 403 : 404).json({
+        error: exists.rows.length ? 'Not authorized to approve this scenario' : 'Scenario not found'
+      });
+    }
     res.json({ message: 'Approved' });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to approve scenario' });
+  }
 });
 
 module.exports = router;
