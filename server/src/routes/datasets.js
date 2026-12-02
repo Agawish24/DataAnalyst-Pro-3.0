@@ -70,9 +70,9 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       return res.status(400).json({ error: 'Unsupported file type. Use CSV, Excel, or JSON.' });
     }
 
-    if (!rows.length) {
+    if (!Array.isArray(rows) || !rows.length) {
       fs.unlinkSync(filePath);
-      return res.status(400).json({ error: 'File is empty' });
+      return res.status(400).json({ error: 'File must contain a non-empty array of records' });
     }
 
     const originalCols = Object.keys(rows[0]);
@@ -92,9 +92,9 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       await client.query('BEGIN');
 
       const result = await client.query(
-        `INSERT INTO datasets (name, source, filename, schema, row_count, uploaded_by)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-        [datasetName, ext.replace('.', '').toUpperCase(), originalname, JSON.stringify(schema), rows.length, req.user.id]
+        `INSERT INTO datasets (name, source, filename, schema, row_count, column_count, uploaded_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [datasetName, ext.replace('.', '').toUpperCase(), originalname, JSON.stringify(schema), rows.length, safeCols.length, req.user.id]
       );
       dataset = result.rows[0];
 
@@ -294,30 +294,42 @@ router.post('/google-sheets', authenticate, async (req, res) => {
     const cols = Object.keys(rows[0]);
     const safeCols = normalizeColumnNames(cols);
     const schema = cols.map((col, index) => {
-      const vals = rows.slice(0, 100).map(r => r[col]).filter(v => v !== '' && v != null);
-      const nums = vals.filter(v => !isNaN(Number(v)));
-      return { name: safeCols[index], original_name: col, type: nums.length > vals.length * 0.8 ? 'numeric' : 'text' };
+      const vals = rows.map(r => r[col]).filter(v => v !== '' && v != null);
+      const allNumeric = vals.length > 0 && vals.every(v => Number.isFinite(Number(v)));
+      return { name: safeCols[index], original_name: col, type: allNumeric ? 'numeric' : 'text' };
     });
 
     const finalName = dsName || (sheetMatch ? 'Google Sheet Import' : `CSV: ${csvUrl.split('/').pop().split('?')[0]}`);
-    const result = await pool.query(
-      'INSERT INTO datasets (name, source, schema, row_count, column_count, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-      [finalName, 'google_sheets', JSON.stringify(schema), rows.length, cols.length, req.user.id]
-    );
-    const dataset = result.rows[0];
-    const tableName = `data_${dataset.id}`;
-    const colDefs = safeCols.map((c, i) => `${quoteIdentifier(c)} ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
-    await pool.query(`CREATE TABLE IF NOT EXISTS "${tableName}" (row_index SERIAL, ${colDefs})`);
+    const client = await pool.connect();
+    let dataset;
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        'INSERT INTO datasets (name, source, schema, row_count, column_count, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+        [finalName, 'google_sheets', JSON.stringify(schema), rows.length, cols.length, req.user.id]
+      );
+      dataset = result.rows[0];
+      const tableName = `data_${dataset.id}`;
+      const tableSql = quoteIdentifier(tableName);
+      const colDefs = safeCols.map((col, i) => `${quoteIdentifier(col)} ${schema[i].type === 'numeric' ? 'NUMERIC' : 'TEXT'}`).join(', ');
+      await client.query(`CREATE TABLE ${tableSql} (row_index SERIAL, ${colDefs})`);
 
-    const batchSize = 200;
-    for (let i = 0; i < rows.length; i += batchSize) {
-      const batch = rows.slice(i, i + batchSize);
-      const valPH = batch.map((_, bi) => `(${safeCols.map((_, ci) => `$${bi * safeCols.length + ci + 1}`).join(',')})`).join(',');
-      const flat = batch.flatMap(row => cols.map((c, ci) => {
-        const v = row[c];
-        return schema[ci].type === 'numeric' ? (isNaN(Number(v)) ? null : Number(v)) : (v ?? null);
-      }));
-      await pool.query(`INSERT INTO "${tableName}" (${safeCols.map(quoteIdentifier).join(',')}) VALUES ${valPH}`, flat);
+      const batchSize = 200;
+      for (let i = 0; i < rows.length; i += batchSize) {
+        const batch = rows.slice(i, i + batchSize);
+        const valPH = batch.map((_, bi) => `(${safeCols.map((_, ci) => `${bi * safeCols.length + ci + 1}`).join(',')})`).join(',');
+        const flat = batch.flatMap(row => cols.map((col, ci) => {
+          const value = row[col];
+          return schema[ci].type === 'numeric' ? (value == null || value === '' ? null : Number(value)) : (value ?? null);
+        }));
+        await client.query(`INSERT INTO ${tableSql} (${safeCols.map(quoteIdentifier).join(',')}) VALUES ${valPH}`, flat);
+      }
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
     }
 
     res.status(201).json({ ...dataset, rowCount: rows.length, columns: cols.length, preview: rows.slice(0, 5) });
