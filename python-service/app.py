@@ -701,7 +701,7 @@ def root_cause():
                 return jsonify({'error': f'segment_col has too many distinct values ({segment_count}); use a lower-cardinality categorical column'}), 400
 
         numeric_cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target_col]
-        y = pd.to_numeric(df[target_col], errors='coerce').dropna()
+        y = pd.to_numeric(df[target_col], errors='coerce').replace([np.inf, -np.inf], np.nan).dropna()
 
         q1, q3 = y.quantile(0.25), y.quantile(0.75)
         iqr = q3 - q1
