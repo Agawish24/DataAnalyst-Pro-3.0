@@ -132,8 +132,8 @@ def regression():
         else:
             # Filter user-supplied features: exclude target, keep only existing columns
             features = [c for c in features if c in df.columns and c != target]
-            if not features:
-                return jsonify({'error': 'No valid feature columns after excluding target'}), 400
+        if not features:
+            return jsonify({'error': 'No valid feature columns after excluding target'}), 400
 
         non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
         if non_numeric_features:
@@ -271,8 +271,8 @@ def classification():
         else:
             # Filter user-supplied features: exclude target, keep only existing columns
             features = [c for c in features if c in df.columns and c != target]
-            if not features:
-                return jsonify({'error': 'No valid feature columns after excluding target'}), 400
+        if not features:
+            return jsonify({'error': 'No valid feature columns after excluding target'}), 400
 
         non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
         if non_numeric_features:
