@@ -147,7 +147,7 @@ const buildFallbackNarrative = (question, metric, stats, findings, mlSummary) =>
     text += `Contributing Factors: ${med.map(f => f.title).join('; ')}.\n\n`;
   }
   if (findings.length === 0 && (!mlSummary || mlSummary.anomalies_found === 0)) {
-    text += `No statistically significant anomalies detected. The metric appears within expected ranges. Consider expanding the time window, comparing against an external benchmark, or checking upstream data sources.`;
+    text += `No anomalies were flagged by the available checks in this sample. This does not prove the metric is normal; consider expanding the sample, comparing against an external benchmark, or checking upstream data sources.`;
   }
 
   return text;
