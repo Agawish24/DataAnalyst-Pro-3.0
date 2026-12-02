@@ -73,7 +73,7 @@ const writeLineage = async (datasetId, eventType, actor, metadata) => {
   if (!datasetId) return;
   try {
     await pool.query(
-      `INSERT INTO lineage (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+      `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4)`,
       [datasetId, eventType, actor, JSON.stringify(metadata)]
     );
   } catch { /* lineage table may not exist */ }
@@ -85,14 +85,8 @@ const writeAudit = async (webhookId, action, userId, metadata) => {
     await pool.query(
       `INSERT INTO alert_history (webhook_id, triggered_value, status, response_code, narrative, metadata)
        VALUES ($1,$2,$3,$4,$5,$6)`,
-      [webhookId, metadata?.currentValue ?? null, action, 200, metadata?.narrative || null, JSON.stringify(metadata || {})]
-    ).catch(async () => {
-      // Fallback if narrative/metadata columns don't exist
-      await pool.query(
-        `INSERT INTO alert_history (webhook_id, triggered_value, status, response_code) VALUES ($1,$2,$3,$4)`,
-        [webhookId, metadata?.currentValue ?? null, action, 200]
-      );
-    });
+      [webhookId, metadata?.currentValue ?? null, action, metadata?.responseStatus ?? metadata?.status ?? null, metadata?.narrative || null, JSON.stringify(metadata || {})]
+    );
   } catch { /* ignore */ }
 };
 
