@@ -124,6 +124,11 @@ const MethodAgreementPanel = ({ summary }) => {
           <div style={{ color: '#6b7280', fontSize: 11 }}>Anomaly Rate<br />of analyzed sample</div>
         </div>
       </div>
+      {summary.dbscan_eps_used != null && (
+        <div style={{ marginTop: 8, color: '#9ca3af', fontSize: 10 }}>
+          DBSCAN adaptive radius: {summary.dbscan_eps_used} · min samples: {summary.dbscan_min_samples_used}
+        </div>
+      )}
       {Object.entries(summary.methods_skipped || {}).map(([method, reason]) => (
         <div key={method} style={{ marginTop: 10, color: '#f59e0b', fontSize: 11 }}>
           {method.replace(/_/g, ' ')} skipped: {reason}
