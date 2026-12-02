@@ -268,8 +268,10 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
     pool.query('SELECT * FROM datasets WHERE id=$1', [parsedDatasetId]),
   ]);
 
+  const sourceRowIndices = dataResult.rows.map(row => Number(row.row_index));
   const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
   if (!rows.length) return { error: 'No data' };
+  const anomalySampleSourceIndices = sampleRowsEvenly(sourceRowIndices, 3000);
 
   const ds = datasetMeta.rows[0];
   const governance = ds ? {
@@ -304,9 +306,14 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
   const targetStats = targetCol ? summary[targetCol] : null;
 
   // 2. Run multi-method ML anomaly detection + JS statistical detection in parallel
+  const anomalySampleRows = sampleRowsEvenly(rows, 3000);
   const [mlResult] = await Promise.all([
-    numericCols.length > 0 ? runMultiMethodAnomalyDetection(sampleRowsEvenly(rows, 3000), numericCols.slice(0, 8), targetCol) : Promise.resolve(null),
+    numericCols.length > 0 ? runMultiMethodAnomalyDetection(anomalySampleRows, numericCols.slice(0, 8), targetCol) : Promise.resolve(null),
   ]);
+  const mappedAnomalies = (mlResult?.anomalies || []).map(anomaly => ({
+    ...anomaly,
+    source_row_index: anomalySampleSourceIndices[Number(anomaly.index)] ?? null,
+  }));
 
   // 3. JS-side statistical findings
   let findings = jsSideDetection(rows, targetCol, targetStats);
@@ -380,7 +387,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
     narrative,
     anomalyData: mlResult ? {
       series: mlResult.series,
-      anomalies: mlResult.anomalies,
+      anomalies: mappedAnomalies,
       summary: mlSummary,
       colStats: mlResult.col_stats,
       numericCols: mlResult.numeric_cols,
