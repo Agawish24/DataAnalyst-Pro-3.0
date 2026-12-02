@@ -1346,7 +1346,9 @@ def explain():
         df = df.dropna(subset=[target_col])
         if not feature_cols:
             feature_cols = [c for c in df.columns if c != target_col]
-        feature_cols = [c for c in feature_cols if c in df.columns]
+        # Never allow the target into its own predictors, even if a caller
+        # explicitly includes it in feature_cols (target leakage).
+        feature_cols = [c for c in feature_cols if c in df.columns and c != target_col]
         if not feature_cols:
             return jsonify({'error': 'Need at least one feature column beyond target column'}), 400
 
