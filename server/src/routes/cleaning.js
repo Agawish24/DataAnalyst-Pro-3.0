@@ -238,8 +238,17 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
       case 'drop_missing_rows': rows = dropMissingRows(rows, parameters.columns || []); break;
       case 'normalize': rows = normalizeColumn(rows, parameters.column, parameters.method || 'minmax'); break;
       case 'trim_strings': rows = trimStrings(rows); break;
-      case 'rename_columns': rows = renameColumns(rows, parameters.mapping || {}); break;
-      case 'remove_outliers': rows = removeOutliers(rows, parameters.column, parseFloat(parameters.threshold) || 3); break;
+      case 'rename_columns': {
+        const mapping = parameters.mapping || {};
+        if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+          const err = new Error('Column mapping must be an object');
+          err.statusCode = 400;
+          throw err;
+        }
+        rows = renameColumns(rows, mapping);
+        break;
+      }
+      case 'remove_outliers': rows = removeOutliers(rows, parameters.column, getOutlierThreshold(parameters.threshold)); break;
       case 'convert_type': rows = convertType(rows, parameters.column, parameters.targetType || 'text'); break;
       case 'standardize_categories': rows = standardizeCategories(rows, parameters.column, parameters.caseMode || 'title', parameters.mapping || {}); break;
       case 'label_encode': rows = labelEncode(rows, parameters.column); break;
