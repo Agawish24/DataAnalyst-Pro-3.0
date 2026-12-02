@@ -335,6 +335,13 @@ async function ensureMissingTables() {
       results JSONB DEFAULT '{}', total_ms INTEGER,
       created_at TIMESTAMP DEFAULT NOW()
     )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS lineage_annotations (
+      id SERIAL PRIMARY KEY, dataset_id INTEGER, node_id TEXT, node_label TEXT,
+      annotation_type TEXT DEFAULT 'comment', content TEXT NOT NULL,
+      user_id INTEGER REFERENCES users(id), status TEXT DEFAULT 'open',
+      created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW()
+    )`);
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_lineage_annotations_dataset_node_created ON lineage_annotations(dataset_id, node_id, created_at DESC)');
     await pool.query(`CREATE TABLE IF NOT EXISTS saved_charts (
       id SERIAL PRIMARY KEY, name TEXT NOT NULL,
       dataset_id INTEGER REFERENCES datasets(id) ON DELETE SET NULL,
