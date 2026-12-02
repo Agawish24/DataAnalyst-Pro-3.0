@@ -333,7 +333,7 @@ export default function ScenarioModeling() {
         dataset_id: datasetId,
         scenario_name: activeScenario?.name || scenarioName || 'Ad-hoc',
         baseline_value: parseFloat(baselineValue) || 0,
-      });
+      }, { timeout: 75000 });
       setMcResult(res.data);
       if (res.data.dist_previews) setDistPreviews(res.data.dist_previews);
       setActiveTab('histogram');
