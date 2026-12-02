@@ -7,6 +7,7 @@ on:
     paths:
       - "python-service/checker.py"
       - "python-service/torture_test.py"
+      - "python-service/test_torture_test_metrics.py"
       - ".github/workflows/checker-regression.yml"
   pull_request:
     paths:
