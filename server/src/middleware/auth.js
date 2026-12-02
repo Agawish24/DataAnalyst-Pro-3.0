@@ -19,8 +19,10 @@ const METHOD_SCOPE = {
 
 function hasScope(keyScopes, required) {
   if (!Array.isArray(keyScopes) || keyScopes.length === 0) keyScopes = ['read']; // backward compatible: empty scopes default to read
+  if (required === undefined || required === null) return true;
+  if (!Object.prototype.hasOwnProperty.call(SCOPE_RANK, required)) return false;
   const keyRank = Math.max(...keyScopes.map(s => SCOPE_RANK[s] ?? -1));
-  const reqRank = SCOPE_RANK[required] ?? -1;
+  const reqRank = SCOPE_RANK[required];
   return keyRank >= reqRank;
 }
 
