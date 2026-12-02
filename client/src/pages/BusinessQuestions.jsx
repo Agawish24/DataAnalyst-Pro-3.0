@@ -493,6 +493,11 @@ export default function BusinessQuestions() {
                   </div>
                 ))}
               </div>
+              {result.dataOverview?.anomalySampleStrategy && (
+                <p style={{ color: '#6b7280', fontSize: 10, margin: '8px 0 0' }}>
+                  Anomaly sample: {result.dataOverview.anomalySampleStrategy}
+                </p>
+              )}
             </div>
 
             {/* Tab bar */}
