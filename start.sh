@@ -17,6 +17,11 @@ fi
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "[start.sh] Root dir: $ROOT_DIR"
 
+# Apply idempotent database schema DDL without seeding or modifying demo records.
+echo "[start.sh] Applying database schema migrations..."
+SCHEMA_ONLY=true node "$ROOT_DIR/server/neon_init.js"
+echo "[start.sh] Database schema ready."
+
 # Start Python ML service on localhost:8000 (internal, not exposed externally)
 # Use PYTHON_PORT=8000 explicitly so Python doesn't grab Railway's PORT=8080.
 echo "[start.sh] Starting Python analytics service on localhost:8000..."
