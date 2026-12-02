@@ -193,11 +193,19 @@ router.post('/charts', authenticate, async (req, res) => {
     const { name, datasetId, config, filters = [], lineageSnapshot = {} } = req.body;
     if (!name) return res.status(400).json({ error: 'Name required' });
 
-    const ds = datasetId ? await pool.query('SELECT name FROM datasets WHERE id=$1', [datasetId]) : { rows: [] };
+    let datasetName = null;
+    if (datasetId) {
+      const ds = await pool.query(
+        'SELECT name FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3=\'admin\')',
+        [datasetId, req.user.id, req.user.role]
+      );
+      if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
+      datasetName = ds.rows[0].name;
+    }
     const r = await pool.query(
       `INSERT INTO saved_charts (name, dataset_id, dataset_name, config, filters, user_id, lineage_snapshot)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-      [name, datasetId || null, ds.rows[0]?.name || null, JSON.stringify(config || {}), JSON.stringify(filters), req.user.id, JSON.stringify(lineageSnapshot)]
+      [name, datasetId || null, datasetName, JSON.stringify(config || {}), JSON.stringify(filters), req.user.id, JSON.stringify(lineageSnapshot)]
     );
     res.json(r.rows[0]);
   } catch (err) {
