@@ -254,7 +254,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
 
   // 2. Fetch data
   const [dataResult, datasetMeta] = await Promise.all([
-    pool.query(`SELECT * FROM data_${datasetId} LIMIT 5000`),
+    pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT 5000`),
     pool.query('SELECT * FROM datasets WHERE id=$1', [datasetId]),
   ]);
 
@@ -376,6 +376,9 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
     lineage,
     dataOverview: {
       rows: rows.length,
+      sourceRowsTotal: Number(ds?.row_count) || rows.length,
+      rowsSampled: rows.length < (Number(ds?.row_count) || rows.length),
+      anomalyRowsAnalyzed: Math.min(rows.length, 3000),
       numericColumns: numericCols.length,
       categoricalColumns: categoricalCols.length,
       columns: cols.length,
