@@ -790,7 +790,7 @@ def automl():
         ])
         categorical_transformer = Pipeline(steps=[
             ('imputer', SimpleImputer(strategy='most_frequent')),
-            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False, max_categories=50))
         ])
         preprocessor = ColumnTransformer(transformers=[
             ('num', numeric_transformer, numeric_cols),
@@ -1968,7 +1968,7 @@ def benchmark():
         ])
         categorical_transformer = Pipeline(steps=[
             ('imputer', SimpleImputer(strategy='most_frequent')),
-            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+            ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False, max_categories=50))
         ])
         preprocessor = ColumnTransformer(transformers=[
             ('num', numeric_transformer, numeric_cols),
