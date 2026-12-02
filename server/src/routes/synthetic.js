@@ -31,56 +31,75 @@ router.post('/generate', authenticate, async (req, res) => {
 });
 
 router.post('/save', authenticate, async (req, res) => {
-  try {
-    const { name, rows, schema, description = '' } = req.body;
-    if (!name || !rows?.length) return res.status(400).json({ error: 'name and rows required' });
+  const { name, rows, schema, description = '' } = req.body || {};
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'A dataset name is required' });
+  }
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 50000) {
+    return res.status(400).json({ error: 'rows must contain between 1 and 50000 records' });
+  }
 
-    const schemaArr = schema || Object.keys(rows[0]).map(k => ({ name: k, type: 'text' }));
+  const schemaArr = schema || (rows[0] && typeof rows[0] === 'object' && !Array.isArray(rows[0])
+    ? Object.keys(rows[0]).map(name => ({ name, type: 'text' }))
+    : []);
+  if (!Array.isArray(schemaArr) || schemaArr.length < 1 || schemaArr.length > 100) {
+    return res.status(400).json({ error: 'schema must contain between 1 and 100 columns' });
+  }
 
-    const dsResult = await pool.query(
-      `INSERT INTO datasets (name, description, row_count, schema, source, uploaded_by)
-       VALUES ($1,$2,$3,$4,'synthetic',$5) RETURNING *`,
-      [name, description || `Synthetic: ${name}`, rows.length,
-       JSON.stringify(schemaArr), req.user.id]
-    );
-    const ds = dsResult.rows[0];
-
-    const colDefs = schemaArr.map(c => {
-      const t = c.type === 'integer' ? 'NUMERIC'
-              : c.type === 'float' ? 'NUMERIC'
-              : c.type === 'boolean' ? 'BOOLEAN'
-              : 'TEXT';
-      // Validate column name: only alphanumeric, underscore, and dot-safe identifiers
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.name)) {
-        throw new Error(`Invalid column name: "${c.name}". Column names must start with a letter or underscore and contain only alphanumeric characters and underscores.`);
-      }
-      const escapedName = c.name.replace(/"/g, '""');
-      return `"${escapedName}" ${t}`;
-    }).join(', ');
-    await pool.query(`CREATE TABLE IF NOT EXISTS data_${ds.id} (row_index SERIAL PRIMARY KEY, ${colDefs})`);
-
-    const colNames = schemaArr.map(c => `"${c.name.replace(/"/g, '""')}"`).join(', ');
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      for (let i = 0; i < rows.length; i += 500) {
-        const batch = rows.slice(i, i + 500);
-        const placeholders = batch.map((_, bi) =>
-          '(' + schemaArr.map((__, ci) => `$${bi * schemaArr.length + ci + 1}`).join(',') + ')'
-        ).join(',');
-        const vals = batch.flatMap(r => schemaArr.map(c => r[c.name] ?? null));
-        await client.query(`INSERT INTO data_${ds.id} (${colNames}) VALUES ${placeholders}`, vals);
-      }
-      await client.query('COMMIT');
-    } catch (e) {
-      await client.query('ROLLBACK');
-      throw e;
-    } finally {
-      client.release();
+  const seenColumns = new Set();
+  for (const column of schemaArr) {
+    if (!column || typeof column.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(column.name)) {
+      return res.status(400).json({ error: 'Column names must start with a letter or underscore and contain only letters, numbers, and underscores' });
     }
+    if (seenColumns.has(column.name.toLowerCase())) {
+      return res.status(400).json({ error: `Duplicate column name: ${column.name}` });
+    }
+    seenColumns.add(column.name.toLowerCase());
+    if (column.type && !['text', 'categorical', 'numeric', 'integer', 'float', 'boolean', 'date', 'id'].includes(column.type)) {
+      return res.status(400).json({ error: `Unsupported column type for ${column.name}` });
+    }
+  }
+  if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    return res.status(400).json({ error: 'Each row must be an object keyed by the schema column names' });
+  }
 
-    res.status(201).json({ dataset: ds, message: `Saved ${rows.length} rows as "${name}"` });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  const colDefs = schemaArr.map(column => {
+    const type = column.type === 'integer' || column.type === 'float' || column.type === 'numeric' ? 'NUMERIC'
+      : column.type === 'boolean' ? 'BOOLEAN' : 'TEXT';
+    return `"${column.name}" ${type}`;
+  }).join(', ');
+  const colNames = schemaArr.map(column => `"${column.name}"`).join(', ');
+  const client = await pool.connect();
+  let ds;
+  try {
+    await client.query('BEGIN');
+    const dsResult = await client.query(
+      `INSERT INTO datasets (name, description, row_count, column_count, schema, source, uploaded_by)
+       VALUES ($1,$2,$3,$4,$5,'synthetic',$6) RETURNING *`,
+      [name.trim(), description || `Synthetic: ${name.trim()}`, rows.length,
+       schemaArr.length, JSON.stringify(schemaArr), req.user.id]
+    );
+    ds = dsResult.rows[0];
+
+    // PostgreSQL DDL is transactional: a failed data insert also rolls back this table.
+    await client.query(`CREATE TABLE data_${ds.id} (row_index SERIAL PRIMARY KEY, ${colDefs})`);
+    for (let i = 0; i < rows.length; i += 500) {
+      const batch = rows.slice(i, i + 500);
+      const placeholders = batch.map((_, bi) =>
+        '(' + schemaArr.map((__, ci) => `$${bi * schemaArr.length + ci + 1}`).join(',') + ')'
+      ).join(',');
+      const vals = batch.flatMap(row => schemaArr.map(column => row[column.name] ?? null));
+      await client.query(`INSERT INTO data_${ds.id} (${colNames}) VALUES ${placeholders}`, vals);
+    }
+    await client.query('COMMIT');
+    res.status(201).json({ dataset: ds, message: `Saved ${rows.length} rows as "${name.trim()}"` });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[synthetic] Failed to save generated dataset:', err.message);
+    res.status(500).json({ error: 'Failed to save synthetic dataset. No partial dataset was retained.' });
+  } finally {
+    client.release();
+  }
 });
 
 module.exports = router;
