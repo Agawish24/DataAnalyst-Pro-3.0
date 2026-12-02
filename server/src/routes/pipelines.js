@@ -194,7 +194,12 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
 
 router.get('/:id/runs', authenticate, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM pipeline_runs WHERE pipeline_id=$1 ORDER BY started_at DESC LIMIT 20', [req.params.id]);
+    const pipeline = await pool.query(
+      'SELECT id FROM pipelines WHERE id=$1 AND created_by=$2',
+      [req.params.id, req.user.id]
+    );
+    if (!pipeline.rows.length) return res.status(404).json({ error: 'Pipeline not found' });
+    const result = await pool.query('SELECT * FROM pipeline_runs WHERE pipeline_id=$1 ORDER BY started_at DESC LIMIT 20', [pipeline.rows[0].id]);
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
