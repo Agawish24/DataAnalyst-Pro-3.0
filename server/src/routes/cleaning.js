@@ -206,7 +206,10 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
     if (!datasetId) return res.status(400).json({ error: 'Invalid dataset ID' });
     const access = await getOwnedDataset(req, datasetId);
     if (access.error) return res.status(access.status).json({ error: access.error });
-    const { operation, parameters = {} } = req.body;
+    const { operation, parameters = {} } = req.body || {};
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+      return res.status(400).json({ error: 'parameters must be an object' });
+    }
     let rows = await getTableRows(datasetId);
     const before = rows.length;
     switch (operation) {
