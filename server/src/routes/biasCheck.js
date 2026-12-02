@@ -31,20 +31,16 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const totalProtected = protectedValues.length;
     if (uniqueProtected.size > HIGH_CARDINALITY_MAX && uniqueProtected.size / totalProtected > 0.5) {
       const isNumeric = protectedValues.every(v => !isNaN(parseFloat(v)) && v !== '');
-      if (isNumeric) {
+      // Numeric attributes are rank-binned by the Python fairness engine.
+      // Rejecting them here prevented that supported behavior from running.
+      if (!isNumeric) {
         return res.status(400).json({
-          error: `Protected column "${protected_col}" has ${uniqueProtected.size} unique values out of ${totalProtected} rows (high cardinality). Fairness comparison requires meaningful groups with sufficient observations. Choose a categorical column with few unique values (e.g. gender, region, category).`,
+          error: `Protected column "${protected_col}" has ${uniqueProtected.size} unique values out of ${totalProtected} rows (high cardinality). Fairness comparison requires meaningful groups with sufficient observations.`,
           high_cardinality: true,
           n_unique: uniqueProtected.size,
           total_rows: totalProtected,
         });
       }
-      return res.status(400).json({
-        error: `Protected column "${protected_col}" has ${uniqueProtected.size} unique values out of ${totalProtected} rows (high cardinality). Fairness comparison requires meaningful groups with sufficient observations.`,
-        high_cardinality: true,
-        n_unique: uniqueProtected.size,
-        total_rows: totalProtected,
-      });
     }
 
     const pyRes = await pyPost('/bias-check', { rows, target_col, protected_col, feature_cols, task_type, positive_class }, { timeout: 120000 });
