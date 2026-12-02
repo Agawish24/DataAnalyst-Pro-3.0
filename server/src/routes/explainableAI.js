@@ -21,7 +21,7 @@ router.post('/:datasetId/explain', authenticate, async (req, res) => {
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
     if (!rows.length) return res.status(400).json({ error: 'Dataset has no data' });
 
-    const pyRes = await pyPost('/explain', { rows, target_col, feature_cols, task_type }, { timeout: 120000 });
+    const pyRes = await pyPost('/explain', { rows, target_col, feature_cols, task_type }, { timeout: 140000 });
     res.json({ ...pyRes.data, dataset: metaResult.rows[0]?.name });
   } catch (err) {
     return respondPythonError(res, err);
