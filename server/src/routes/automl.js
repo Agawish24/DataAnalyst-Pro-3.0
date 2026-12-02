@@ -137,10 +137,10 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
          mlData.best_model, mlData.best_score, JSON.stringify(mlData)]
       ),
       pool.query(
-        `INSERT INTO lineage (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+        `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4)`,
         [req.params.datasetId, 'automl_run', `user:${req.user.id}`,
          JSON.stringify({ best_model: mlData.best_model, score: mlData.best_score, metric: mlData.metric, run_at: runAt, models_compared: governance.models_compared })]
-      ).catch(() => {}),
+      ),
     ]);
 
     res.json({ ...mlData, runId: saved.rows[0].id, narrative, governance });
