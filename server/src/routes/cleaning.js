@@ -36,6 +36,17 @@ const sendCleaningError = (res, err, fallback = 'Unable to complete cleaning req
   });
 };
 
+const getOutlierThreshold = (value) => {
+  if (value === undefined || value === null || value === '') return 3;
+  const threshold = Number(value);
+  if (!Number.isFinite(threshold) || threshold <= 0) {
+    const err = new Error('Outlier threshold must be a finite number greater than zero');
+    err.statusCode = 400;
+    throw err;
+  }
+  return threshold;
+};
+
 const getTableRows = async (datasetId, queryable = pool) => {
   const count = await queryable.query(`SELECT COUNT(*) as cnt FROM "data_${datasetId}"`);
   const totalRows = parseInt(count.rows[0].cnt);
@@ -169,7 +180,7 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
         rows = renameColumns(rows, Object.fromEntries(entries.map(([source, target]) => [source, String(target).trim()])));
         break;
       }
-      case 'remove_outliers': rows = removeOutliers(rows, parameters.column, parseFloat(parameters.threshold) || 3); break;
+      case 'remove_outliers': rows = removeOutliers(rows, parameters.column, getOutlierThreshold(parameters.threshold)); break;
       case 'convert_type': rows = convertType(rows, parameters.column, parameters.targetType || 'text'); break;
       case 'standardize_categories': rows = standardizeCategories(rows, parameters.column, parameters.caseMode || 'title', parameters.mapping || {}); break;
       case 'label_encode': rows = labelEncode(rows, parameters.column); break;
