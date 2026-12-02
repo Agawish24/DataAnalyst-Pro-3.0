@@ -61,6 +61,7 @@ const { reportErrorToHermes } = require('./utils/errorReporter');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+let startupReady = false;
 
 app.set('trust proxy', 1);
 app.use(helmet({
@@ -281,14 +282,14 @@ app.get('/api/health', async (req, res) => {
 });
 
 app.get('/api/ready', async (req, res) => {
-  const checks = { db: false, python: false };
+  const checks = { db: false, python: false, startup: startupReady };
   try { await pool.query('SELECT 1'); checks.db = true; } catch {}
   try {
     const { default: axios } = await import('axios');
     await axios.get(`${process.env.PYTHON_SERVICE_URL || 'http://localhost:8000'}/health`, { timeout: 2000 });
     checks.python = true;
   } catch {}
-  const allOk = checks.db && checks.python;
+  const allOk = checks.db && checks.python && checks.startup;
   res.status(allOk ? 200 : 503).json({ ready: allOk, checks });
 });
 
@@ -473,18 +474,39 @@ async function ensureMissingTables() {
       ALTER TABLE IF EXISTS public.business_questions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
     `);
     console.log('[startup] Core tables verified/created');
+    return true;
   } catch (e) {
-    console.warn('[startup] Table creation warning:', e.message);
+    console.error('[startup] Table creation failed:', e.message);
+    return false;
   }
 }
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Server running on port ${PORT}`);
-  ensureMissingTables();
-  if (process.env.AUTO_SEED === 'true') {
-    console.log('[startup] AUTO_SEED=true — running seed...');
-    require('./seed').then(() => console.log('[startup] Auto-seed complete')).catch(e => console.warn('[startup] Auto-seed failed:', e.message));
-  }
+  (async () => {
+    const schemaOk = await ensureMissingTables();
+    if (!schemaOk) {
+      console.error('[startup] Required schema initialization failed; refusing readiness.');
+      process.exit(1);
+      return;
+    }
+    if (process.env.AUTO_SEED === 'true') {
+      console.log('[startup] AUTO_SEED=true — running seed...');
+      try {
+        await require('./seed')();
+        console.log('[startup] Auto-seed complete');
+      } catch (e) {
+        console.error('[startup] Auto-seed failed:', e.message);
+        process.exit(1);
+        return;
+      }
+    }
+    startupReady = true;
+    console.log('[startup] Application is ready');
+  })().catch(e => {
+    console.error('[startup] Startup sequence failed:', e.message);
+    process.exit(1);
+  });
 });
 
 // Graceful shutdown
