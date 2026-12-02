@@ -145,7 +145,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     const governance = {
       dataset_id: parseInt(req.params.datasetId),
       dataset_name: datasetName,
-      dataset_version: ds?.version || '1.0',
+      dataset_version: metaResult.rows[0]?.version || '1.0',
       target_col,
       task_type: detectedTask,
       run_at: runAt,
