@@ -122,7 +122,7 @@ router.post('/:datasetId/run', authenticate, async (req, res) => {
     ]);
 
     const rows = dataResult.rows.map(r => { const { row_index, ...rest } = r; return rest; });
-    const datasetName = ds.rows[0]?.name || `Dataset ${req.params.datasetId}`;
+    const datasetName = metaResult.rows[0]?.name || `Dataset ${req.params.datasetId}`;
     const detectedTask = detectTaskType(rows, target_col, task_type);
     const runAt = new Date().toISOString();
 
