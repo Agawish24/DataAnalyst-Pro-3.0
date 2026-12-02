@@ -269,7 +269,7 @@ router.post('/cross-dataset', authenticate, async (req, res) => {
       merged_rows: merged.length,
       source_rows_total: sourceRowsTotal,
       rows_loaded_per_source: allRows.map(rows => rows.length),
-      sampling: 'Up to 2,000 rows per source dataset, ordered by row_index; union-stack is additionally capped at 3,000 merged rows',
+      sampling: 'Up to 2,000 rows per source dataset, ordered by row_index; joined or union-stacked training data is capped at 3,000 merged rows',
       target_col,
       task_type: detectedTask,
       run_at: runAt,
