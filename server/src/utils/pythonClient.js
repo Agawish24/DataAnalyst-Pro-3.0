@@ -8,9 +8,9 @@ const pythonHeaders = () => ({
 });
 
 const pyPost = (path, data, opts = {}) =>
-  axios.post(`${PYTHON_SERVICE}${path}`, data, { ...opts, headers: { ...pythonHeaders(), ...(opts.headers || {}) } });
+  axios.post(`${PYTHON_SERVICE}${path}`, data, { timeout: 60000, ...opts, headers: { ...pythonHeaders(), ...(opts.headers || {}) } });
 
 const pyGet = (path, opts = {}) =>
-  axios.get(`${PYTHON_SERVICE}${path}`, { ...opts, headers: { ...pythonHeaders(), ...(opts.headers || {}) } });
+  axios.get(`${PYTHON_SERVICE}${path}`, { timeout: 60000, ...opts, headers: { ...pythonHeaders(), ...(opts.headers || {}) } });
 
 module.exports = { pyPost, pyGet, PYTHON_SERVICE };
