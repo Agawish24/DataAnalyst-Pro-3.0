@@ -13,7 +13,9 @@ const pythonUnavailable = (res, reason = 'not configured') => {
 };
 
 const getDatasetRows = async (datasetId, limit = 5000) => {
-  const data = await pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT $1`, [limit]);
+  const parsedLimit = Number.parseInt(limit, 10);
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 10000) : 5000;
+  const data = await pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT $1`, [safeLimit]);
   return data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
 };
 
