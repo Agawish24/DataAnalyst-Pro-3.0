@@ -56,7 +56,7 @@ const writeLineage = async (datasetId, eventType, actor, metadata) => {
   if (!datasetId) return;
   try {
     await pool.query(
-      `INSERT INTO lineage (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+      `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
       [datasetId, eventType, actor, JSON.stringify(metadata)]
     );
   } catch { /* lineage table may not exist yet */ }
@@ -185,6 +185,30 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
   try {
     const { variables, iterations = 10000, scenario_id, dataset_id, scenario_name, baseline_value } = req.body;
 
+    // Resolve and authorize referenced records before invoking the ML service.
+    let authorizedScenario = null;
+    if (scenario_id) {
+      const scenarioCheck = await pool.query(
+        'SELECT id, dataset_id FROM scenarios WHERE id=$1 AND created_by=$2',
+        [scenario_id, req.user.id]
+      );
+      if (!scenarioCheck.rows.length) return res.status(404).json({ error: 'Scenario not found' });
+      authorizedScenario = scenarioCheck.rows[0];
+      if (dataset_id && authorizedScenario.dataset_id &&
+          String(dataset_id) !== String(authorizedScenario.dataset_id)) {
+        return res.status(400).json({ error: 'Dataset does not match the selected scenario' });
+      }
+    }
+
+    const effectiveDatasetId = dataset_id || authorizedScenario?.dataset_id || null;
+    if (effectiveDatasetId) {
+      const datasetCheck = await pool.query(
+        "SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')",
+        [effectiveDatasetId, req.user.id, req.user.role]
+      );
+      if (!datasetCheck.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
+    }
+
     const pyRes = await pyPost('/monte-carlo', {
       variables, iterations, baseline_value: baseline_value || 0
     }, { timeout: 60000 });
@@ -194,8 +218,8 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
 
     // Fetch dataset name for governance
     let datasetName = 'unknown dataset';
-    if (dataset_id) {
-      const m = await pool.query('SELECT name FROM datasets WHERE id=$1', [dataset_id]).catch(() => ({ rows: [] }));
+    if (effectiveDatasetId) {
+      const m = await pool.query('SELECT name FROM datasets WHERE id=$1', [effectiveDatasetId]).catch(() => ({ rows: [] }));
       datasetName = m.rows[0]?.name || datasetName;
     }
 
@@ -219,7 +243,7 @@ router.post('/monte-carlo', authenticate, async (req, res) => {
 
     // Lineage event + scenario last_result update in parallel
     await Promise.all([
-      writeLineage(dataset_id, 'monte_carlo_run', `user:${req.user.id}`, {
+      writeLineage(effectiveDatasetId, 'monte_carlo_run', `user:${req.user.id}`, {
         scenario_name: scName, iterations, mean: mcResult.mean, std: mcResult.std, run_at: runAt,
         variables: (variables || []).length,
       }),
