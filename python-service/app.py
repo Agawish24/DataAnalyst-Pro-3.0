@@ -1374,7 +1374,17 @@ def explain():
         # and disclosed as such — results are less reliable.
         perm_on_held_out = len(X) > 50
         if perm_on_held_out:
-            X_tr, X_te, y_tr, y_te = train_test_split(X, y_enc, test_size=0.3, random_state=42, stratify=y_enc if len(set(y_enc)) > 1 else None)
+            # Stratification requires at least two samples in every class.
+            # Rare singleton classes fall back to an unstratified split instead
+            # of making the entire explainability request fail.
+            stratify_labels = None
+            if task_type == 'classification':
+                _, class_counts = np.unique(y_enc, return_counts=True)
+                if len(class_counts) > 1 and class_counts.min() >= 2:
+                    stratify_labels = y_enc
+            X_tr, X_te, y_tr, y_te = train_test_split(
+                X, y_enc, test_size=0.3, random_state=42, stratify=stratify_labels
+            )
             model_for_perm = RandomForestClassifier(n_estimators=80, random_state=42) if task_type == 'classification' else RandomForestRegressor(n_estimators=80, random_state=42)
             model_for_perm.fit(X_tr, y_tr)
         else:
