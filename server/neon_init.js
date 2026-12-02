@@ -38,6 +38,15 @@ async function createSchema() {
     execution_time_ms INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT NOW()
   )`);
 
+  await q(`CREATE TABLE IF NOT EXISTS saved_charts (
+    id SERIAL PRIMARY KEY, name TEXT NOT NULL,
+    dataset_id INTEGER, dataset_name TEXT,
+    config JSONB DEFAULT '{}', filters JSONB DEFAULT '[]',
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    lineage_snapshot JSONB DEFAULT '{}',
+    created_at TIMESTAMP DEFAULT NOW()
+  )`);
+
   await q(`CREATE TABLE IF NOT EXISTS dashboards (
     id SERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '',
     config JSONB DEFAULT '{}', created_by INTEGER REFERENCES users(id),
