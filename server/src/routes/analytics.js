@@ -27,8 +27,8 @@ const getDatasetRows = async (datasetId, limit = 5000, strategy = 'representativ
            FROM ${tableName} t
          )
          SELECT * FROM ranked
-         WHERE MOD(__internal_sample_rank - 1, GREATEST(1, CEIL(__internal_sample_total::numeric / $1)::bigint)) = 0
-            OR __internal_sample_rank = __internal_sample_total
+         WHERE FLOOR((__internal_sample_rank - 1)::numeric * $1 / __internal_sample_total)
+            <> FLOOR((__internal_sample_rank - 2)::numeric * $1 / __internal_sample_total)
          ORDER BY __internal_sample_rank
          LIMIT $1`,
         [safeLimit]
