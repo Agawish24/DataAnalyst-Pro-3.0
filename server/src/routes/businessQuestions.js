@@ -378,13 +378,20 @@ const handleAnalyze = async (req, res) => {
     if (!dsId) return res.status(400).json({ error: 'Dataset required' });
     const analysis = await analyzeRootCause(question, dsId, req.user.id, req.user.role);
     if (analysis.error) return res.status(404).json({ error: analysis.error });
-    await pool.query(
-      'INSERT INTO business_questions (user_id, dataset_id, question, answer) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
-      [req.user.id, dsId, question, JSON.stringify(analysis)]
-    ).catch((err) => {
-      console.error('business_questions insert failed:', err.message);
-    });
-    res.json(analysis);
+    let historyId = null;
+    let historySaved = true;
+    try {
+      const saved = await pool.query(
+        'INSERT INTO business_questions (user_id, dataset_id, question, answer) VALUES ($1,$2,$3,$4) RETURNING id',
+        [req.user.id, dsId, question, JSON.stringify(analysis)]
+      );
+      historyId = saved.rows[0]?.id ?? null;
+      historySaved = historyId !== null;
+    } catch (historyError) {
+      historySaved = false;
+      console.error('[business-questions] History persistence failed:', historyError.message);
+    }
+    res.json({ ...analysis, historySaved, ...(historyId !== null ? { historyId } : {}) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 };
 
