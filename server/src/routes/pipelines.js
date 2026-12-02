@@ -63,7 +63,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
     const runRes = await pool.query('INSERT INTO pipeline_runs (pipeline_id, status) VALUES ($1,$2) RETURNING id', [p.id, 'running']);
     const runId = runRes.rows[0].id;
 
-    let rowsProcessed = 0, error = null, result = {};
+    let rowsProcessed = 0, error = null, errorStatus = 500, result = {};
     const snapshots = {}; // dataset_id → rows before transform (for rollback)
 
     try {
@@ -78,7 +78,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
             `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
             [src.dataset_id, req.user.id, req.user.role]
           );
-          if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
+          if (!srcCheck.rows.length) { const accessError = new Error('Source dataset not found or access denied'); accessError.statusCode = 404; throw accessError; }
 
           // Check total row count before reading — prevent pipeline from silently processing only a sample
           const srcDatasetId = Number(src.dataset_id);
@@ -118,7 +118,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
             `SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')`,
             [dstDatasetId, req.user.id, req.user.role]
           );
-          if (!dstCheck.rows.length) return res.status(404).json({ error: 'Destination dataset not found or access denied' });
+          if (!dstCheck.rows.length) { const accessError = new Error('Destination dataset not found or access denied'); accessError.statusCode = 404; throw accessError; }
 
           let cols;
           if (rows.length) cols = Object.keys(rows[0]);
@@ -154,13 +154,14 @@ router.post('/:id/run', authenticate, async (req, res) => {
         rowsProcessed = rows.length;
         result = { before, after: rows.length, stepsRun: steps.length };
       }
-    } catch (e) { error = e.message; }
+    } catch (e) { error = e.message; errorStatus = e.statusCode || 500; }
 
     await pool.query(
       'UPDATE pipeline_runs SET status=$1, finished_at=NOW(), rows_processed=$2, error_message=$3 WHERE id=$4',
       [error ? 'failed' : 'success', rowsProcessed, error, runId]
     );
-    res.json({ run_id: runId, status: error ? 'failed' : 'success', rowsProcessed, result, error, can_rollback: Object.keys(snapshots).length > 0 });
+    if (error) return res.status(errorStatus).json({ run_id: runId, status: 'failed', rowsProcessed, error });
+    res.json({ run_id: runId, status: 'success', rowsProcessed, result, error: null, can_rollback: Object.keys(snapshots).length > 0 });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
