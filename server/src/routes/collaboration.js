@@ -13,16 +13,14 @@ router.get('/activity', authenticate, async (req, res) => {
       [req.user.id, req.user.role]
     );
     const datasetIds = dsResult.rows.map(r => r.id);
-    const dsClause = datasetIds.length > 0 ? `AND c.target_id = ANY($${datasetIds.length + 2})` : 'AND 1=0';
-    const params = [req.user.id, req.user.role, datasetIds];
 
     const comments = await pool.query(
       `SELECT c.id, c.content, c.created_at, c.target_type, c.target_id,
               u.name as user_name, u.role as user_role, 'comment' as activity_type
        FROM comments c LEFT JOIN users u ON c.user_id = u.id
-       WHERE c.target_type='dataset' ${dsClause}
+       WHERE c.target_type='dataset' AND c.target_id = ANY($1::int[])
        ORDER BY c.created_at DESC LIMIT 20`,
-      params
+      [datasetIds]
     );
     const shares = await pool.query(
       `SELECT s.id, s.resource_type, s.resource_id, s.shared_with_email, s.permissions,
