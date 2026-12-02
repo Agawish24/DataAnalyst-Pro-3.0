@@ -1187,10 +1187,14 @@ def anomaly_multi_method():
     chart-ready series for each numeric column, and column-level summaries.
     """
     try:
-        body = request.get_json()
+        body = request.get_json() or {}
         rows = body.get('rows', [])
         columns = body.get('columns', [])  # specific columns to analyze, or all numeric
         target_col = body.get('target_col')  # primary column for time-series chart
+        if not isinstance(rows, list) or len(rows) < 2:
+            return jsonify({'error': 'rows must contain at least 2 observations'}), 400
+        if columns and (not isinstance(columns, list) or any(not isinstance(c, str) for c in columns)):
+            return jsonify({'error': 'columns must be an array of column names'}), 400
         try:
             zscore_threshold = float(body.get('zscore_threshold', 3.0))
             contamination = float(body.get('contamination', 0.05))
