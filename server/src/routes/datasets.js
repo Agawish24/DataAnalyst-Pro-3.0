@@ -113,7 +113,11 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res) => 
       for (let i = 0; i < rows.length; i += batchSize) {
         const batch = rows.slice(i, i + batchSize);
         const vals = batch.map((row, bi) => `(${cols.map((c, ci) => `$${bi * cols.length + ci + 1}`).join(',')})`).join(',');
-        const params = batch.flatMap(row => originalCols.map(c => String(row[c] ?? '')));
+        const params = batch.flatMap(row => originalCols.map(col => {
+          const value = row[col];
+          if (value === null || value === undefined) return '';
+          return typeof value === 'object' ? JSON.stringify(value) : String(value);
+        }));
         await client.query(`INSERT INTO ${tableName} (${cols.map(quoteIdentifier).join(',')}) VALUES ${vals}`, params);
       }
 
