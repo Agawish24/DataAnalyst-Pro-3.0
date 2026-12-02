@@ -1481,6 +1481,8 @@ def explain():
         unique_vals = y.nunique()
         if task_type == 'auto':
             task_type = 'classification' if (unique_vals <= 10 or not pd.to_numeric(y, errors='coerce').notna().all()) else 'regression'
+        if task_type not in ('classification', 'regression'):
+            return jsonify({'error': 'task_type must be classification, regression, or auto'}), 400
 
         if task_type == 'classification':
             le_y = LabelEncoder()
@@ -1626,10 +1628,10 @@ def explain():
             'model': 'RandomForest',
             'method': 'perturbation_based',  # NOT SHAP
             'methodology_notes': [
-                'Global importance: Random Forest impurity (MDI), aggregated from one-hot columns back to original features',
+                'Global importance: Random Forest impurity (MDI), aggregated from one-hot columns; still susceptible to split-selection bias',
                 'Permutation importance: computed on held-out validation split (no data leakage) for datasets >50 rows; for smaller datasets, computed on training data (less reliable)',
                 'Local explanations: numeric mean-substitution and categorical mode-substitution perturbations — contributions may not sum exactly to prediction',
-                'Partial dependence: generated only for numeric features; categorical encoded values are excluded',
+                'Partial dependence: generated only for numeric features; categorical features are excluded',
                 'This is NOT SHAP. Values are approximations for directional insight only.',
             ],
             'task_type': task_type,
