@@ -493,7 +493,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
     if (process.env.AUTO_SEED === 'true') {
       console.log('[startup] AUTO_SEED=true — running seed...');
       try {
-        await require('./seed')();
+        await require('./seed').seed();
         console.log('[startup] Auto-seed complete');
       } catch (e) {
         console.error('[startup] Auto-seed failed:', e.message);
