@@ -19,6 +19,7 @@ const groqChat = (messages, model = 'llama-3.1-8b-instant') => new Promise((reso
     });
   });
   req.on('error', reject);
+  req.setTimeout(20000, () => req.destroy(new Error('Groq request timed out after 20 seconds')));
   req.write(body); req.end();
 });
 
