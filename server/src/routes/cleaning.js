@@ -47,6 +47,38 @@ const getOutlierThreshold = (value) => {
   return threshold;
 };
 
+const getRenameEntries = (mapping, existingColumns) => {
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+    const err = new Error('Column mapping must be an object');
+    err.statusCode = 400;
+    throw err;
+  }
+  const entries = Object.entries(mapping).filter(([source, target]) =>
+    source !== target && target !== undefined && target !== null && String(target).trim() !== ''
+  );
+  const targets = new Set();
+  for (const [source, targetValue] of entries) {
+    const target = String(targetValue).trim();
+    if (!existingColumns.has(source)) {
+      const err = new Error(`Source column "${source}" does not exist`);
+      err.statusCode = 400;
+      throw err;
+    }
+    try { quotePgIdentifier(target); } catch {
+      const err = new Error(`Invalid destination column name for "${source}"`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (targets.has(target) || existingColumns.has(target)) {
+      const err = new Error(`Destination column "${target}" already exists or is duplicated`);
+      err.statusCode = 400;
+      throw err;
+    }
+    targets.add(target);
+  }
+  return entries;
+};
+
 const getTableRows = async (datasetId, queryable = pool) => {
   const count = await queryable.query(`SELECT COUNT(*) as cnt FROM "data_${datasetId}"`);
   const totalRows = parseInt(count.rows[0].cnt);
@@ -138,37 +170,12 @@ router.post('/:datasetId/apply', authenticate, async (req, res) => {
       case 'trim_strings': rows = trimStrings(rows); break;
       case 'rename_columns': {
         const mapping = parameters.mapping || {};
-        if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
-          const err = new Error('Column mapping must be an object');
-          err.statusCode = 400;
-          throw err;
-        }
         const schemaResult = await client.query(
           "SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name <> 'row_index'",
           [`data_${datasetId}`]
         );
         const existingColumns = new Set(schemaResult.rows.map(row => row.column_name));
-        const entries = Object.entries(mapping).filter(([source, target]) => source !== target && target !== undefined && target !== null && String(target).trim() !== '');
-        const targets = new Set();
-        for (const [source, targetValue] of entries) {
-          const target = String(targetValue).trim();
-          if (!existingColumns.has(source)) {
-            const err = new Error(`Source column "${source}" does not exist`);
-            err.statusCode = 400;
-            throw err;
-          }
-          try { quotePgIdentifier(target); } catch {
-            const err = new Error(`Invalid destination column name for "${source}"`);
-            err.statusCode = 400;
-            throw err;
-          }
-          if (targets.has(target) || existingColumns.has(target)) {
-            const err = new Error(`Destination column "${target}" already exists or is duplicated`);
-            err.statusCode = 400;
-            throw err;
-          }
-          targets.add(target);
-        }
+        const entries = getRenameEntries(mapping, existingColumns);
         // Rename the physical PostgreSQL columns in the same transaction as
         // the rewritten rows; otherwise INSERT would target nonexistent names.
         for (const [source, targetValue] of entries) {
@@ -240,12 +247,13 @@ router.post('/:datasetId/preview', authenticate, async (req, res) => {
       case 'trim_strings': rows = trimStrings(rows); break;
       case 'rename_columns': {
         const mapping = parameters.mapping || {};
-        if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
-          const err = new Error('Column mapping must be an object');
-          err.statusCode = 400;
-          throw err;
-        }
-        rows = renameColumns(rows, mapping);
+        const schemaResult = await pool.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name <> 'row_index'",
+          [`data_${datasetId}`]
+        );
+        const existingColumns = new Set(schemaResult.rows.map(row => row.column_name));
+        const entries = getRenameEntries(mapping, existingColumns);
+        rows = renameColumns(rows, Object.fromEntries(entries.map(([source, target]) => [source, String(target).trim()])));
         break;
       }
       case 'remove_outliers': rows = removeOutliers(rows, parameters.column, getOutlierThreshold(parameters.threshold)); break;
