@@ -95,9 +95,13 @@ const buildNarrative = async (mlData, datasetName, targetCol) => {
 // ── Task-type detection ──────────────────────────────────────────────────────
 const detectTaskType = (rows, targetCol, requested) => {
   if (requested && requested !== 'auto') return requested;
-  const sample = rows.slice(0, 50).map(r => r[targetCol]).filter(v => v != null);
-  const unique = new Set(sample).size;
-  const isNumeric = sample.every(v => !isNaN(parseFloat(v)));
+  // Inspect the full bounded training sample, not only its first 50 rows:
+  // uploaded rows may be grouped or ordered, making a prefix misleading.
+  const values = rows.map(r => r[targetCol])
+    .filter(v => v !== null && v !== undefined && String(v).trim() !== '');
+  if (!values.length) return 'classification';
+  const isNumeric = values.every(v => Number.isFinite(Number(v)));
+  const unique = new Set(values.map(v => isNumeric ? Number(v) : String(v))).size;
   return (!isNumeric || unique <= 10) ? 'classification' : 'regression';
 };
 
