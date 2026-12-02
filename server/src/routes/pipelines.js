@@ -185,8 +185,8 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
     // If source and destination are the same, we can try to restore from dataset_versions snapshot
     if (src.dataset_id && dst.dataset_id) {
       const ver = await pool.query(
-        `SELECT * FROM dataset_versions WHERE dataset_id=$1 ORDER BY created_at DESC LIMIT 1`,
-        [dst.dataset_id]
+        `SELECT * FROM dataset_versions WHERE dataset_id=$1 AND change_summary=$2 ORDER BY created_at DESC LIMIT 1`,
+        [dst.dataset_id, `Pipeline run ${lastRun.rows[0].id} pre-run snapshot`]
       );
       if (ver.rows.length && ver.rows[0].snapshot_table) {
         const snap = ver.rows[0].snapshot_table;
@@ -195,7 +195,8 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
           await pool.query(`TRUNCATE data_${dst.dataset_id}`);
           await pool.query(`INSERT INTO data_${dst.dataset_id} SELECT * FROM ${snap}`);
           const cnt = await pool.query(`SELECT COUNT(*) FROM data_${dst.dataset_id}`);
-          return res.json({ message: `Rolled back dataset ${dst.dataset_id} to snapshot ${snap}`, rows: parseInt(cnt.rows[0].count) });
+          await pool.query(`UPDATE pipeline_runs SET status='rolled_back' WHERE id=$1`, [lastRun.rows[0].id]);
+          return res.json({ message: `Rolled back dataset ${dst.dataset_id} to snapshot ${snap}`, rows: parseInt(cnt.rows[0].count), rolled_back: true });
         }
       }
     }
