@@ -117,8 +117,7 @@ const renameColumns = (rows, mapping) =>
     ])
   ));
 
-// Remove rows where column value is beyond N standard deviations from the mean
-// Uses median absolute deviation (MAD) as default for robustness to outliers
+// Remove rows beyond a scale-normalized threshold. MAD is the default for robustness.
 const removeOutliers = (rows, column, threshold = 3, method = 'mad') => {
   const vals = rows.map(r => parseFloat(r[column])).filter(Number.isFinite);
   if (vals.length < 4) return rows;
