@@ -1,12 +1,11 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useData } from '../context/DataContext';
 import api from '../api/client';
 import toast from 'react-hot-toast';
 import {
   GitBranch, Database, FileText, Code2, Zap, RefreshCw, Shield, AlertTriangle,
-  Eye, EyeOff, Sparkles, MessageSquare, Send, Trash2, Clock, User,
-  CheckCircle2, XCircle, ChevronDown, ChevronRight, Activity, Lock,
-  BarChart2, Search, X, Plus, TrendingUp, AlertCircle, Info
+  EyeOff, Sparkles, MessageSquare, Send, Trash2, Clock, User,
+  CheckCircle2, Activity, Lock, Search, AlertCircle
 } from 'lucide-react';
 
 // ── constants ──────────────────────────────────────────────────────────────
@@ -146,57 +145,72 @@ export default function DataLineage() {
   const [highlightedEdges, setHighlightedEdges] = useState(new Set());
   const [expandedAudit, setExpandedAudit] = useState(null);
 
-  useEffect(() => { fetchDatasets(); }, []);
-  useEffect(() => {
-    if (activeDataset) { loadLineage(); setSelected(null); setNarrative(''); setImpact(null); setGovernance(null); }
-  }, [activeDataset]);
+  const activeDatasetId = activeDataset?.id;
 
-  // load sub-data when switching tabs
+  const loadLineage = useCallback(async () => {
+    if (!activeDatasetId) return;
+    setLoading(true);
+    try {
+      const r = await api.get(`/lineage/${activeDatasetId}`);
+      setLineage(r.data);
+      setSelected(null);
+      setHighlightedEdges(new Set());
+      setNarrative('');
+      setImpact(null);
+      setGovernance(null);
+      setAnnotations([]);
+    } catch { toast.error('Failed to load lineage'); }
+    finally { setLoading(false); }
+  }, [activeDatasetId]);
+
+  const loadImpact = useCallback(async (col = '') => {
+    if (!activeDatasetId) return;
+    setImpactLoading(true);
+    try {
+      const r = await api.get(`/lineage/${activeDatasetId}/impact`, { params: col ? { column: col } : {} });
+      setImpact(r.data);
+    } catch { toast.error('Impact analysis failed'); }
+    finally { setImpactLoading(false); }
+  }, [activeDatasetId]);
+
+  const loadGovernance = useCallback(async () => {
+    if (!activeDatasetId) return;
+    setGovLoading(true);
+    try { const r = await api.get(`/lineage/${activeDatasetId}/governance`); setGovernance(r.data); }
+    catch { toast.error('Governance load failed'); }
+    finally { setGovLoading(false); }
+  }, [activeDatasetId]);
+
+  const loadNarrative = useCallback(async () => {
+    if (!activeDatasetId) return;
+    setNarrativeLoading(true);
+    try {
+      const summary = lineage ? `${lineage.nodes.length} nodes, ${lineage.edges.length} edges, ${lineage.columns.length} columns` : '';
+      const r = await api.post(`/lineage/${activeDatasetId}/narrative`, { lineageSummary: summary });
+      setNarrative(r.data.narrative);
+    } catch { toast.error('Narrative generation failed'); }
+    finally { setNarrativeLoading(false); }
+  }, [activeDatasetId, lineage]);
+
+  const loadAnnotations = useCallback(async () => {
+    if (!activeDatasetId) return;
+    try {
+      const r = await api.get(`/lineage/${activeDatasetId}/annotations`, { params: selected ? { nodeId: selected.id } : {} });
+      setAnnotations(r.data);
+    } catch { setAnnotations([]); }
+  }, [activeDatasetId, selected?.id]);
+
+  useEffect(() => { fetchDatasets(); }, [fetchDatasets]);
   useEffect(() => {
-    if (!activeDataset) return;
+    if (activeDatasetId) loadLineage();
+  }, [activeDatasetId, loadLineage]);
+  useEffect(() => {
+    if (!activeDatasetId) return;
     if (activeTab === 'Impact' && !impact) loadImpact();
     if (activeTab === 'Governance' && !governance) loadGovernance();
     if (activeTab === 'Narrative' && !narrative) loadNarrative();
     if (activeTab === 'Annotations') loadAnnotations();
-  }, [activeTab, activeDataset]);
-
-  const loadLineage = async () => {
-    setLoading(true); setSelected(null);
-    try { const r = await api.get(`/lineage/${activeDataset.id}`); setLineage(r.data); }
-    catch { toast.error('Failed to load lineage'); }
-    finally { setLoading(false); }
-  };
-
-  const loadImpact = async (col = '') => {
-    setImpactLoading(true);
-    try {
-      const r = await api.get(`/lineage/${activeDataset.id}/impact`, { params: col ? { column: col } : {} });
-      setImpact(r.data);
-    } catch { toast.error('Impact analysis failed'); }
-    finally { setImpactLoading(false); }
-  };
-
-  const loadGovernance = async () => {
-    setGovLoading(true);
-    try { const r = await api.get(`/lineage/${activeDataset.id}/governance`); setGovernance(r.data); }
-    catch { toast.error('Governance load failed'); }
-    finally { setGovLoading(false); }
-  };
-
-  const loadNarrative = async () => {
-    setNarrativeLoading(true);
-    try {
-      const summary = lineage ? `${lineage.nodes.length} nodes, ${lineage.edges.length} edges, ${lineage.columns.length} columns` : '';
-      const r = await api.post(`/lineage/${activeDataset.id}/narrative`, { lineageSummary: summary });
-      setNarrative(r.data.narrative);
-    } catch { toast.error('Narrative generation failed'); }
-    finally { setNarrativeLoading(false); }
-  };
-
-  const loadAnnotations = async () => {
-    try { const r = await api.get(`/lineage/${activeDataset.id}/annotations`, { params: selected ? { nodeId: selected.id } : {} }); setAnnotations(r.data); }
-    catch { setAnnotations([]); }
-  };
+  }, [activeTab, activeDatasetId, impact, governance, narrative, loadImpact, loadGovernance, loadNarrative, loadAnnotations]);
 
   const addAnnotation = async () => {
     if (!annotText.trim()) return;
@@ -343,7 +357,7 @@ export default function DataLineage() {
                   if (!srcNode || !tgtNode) return null;
                   const p1 = positions[srcNode.id], p2 = positions[tgtNode.id];
                   if (!p1 || !p2) return null;
-                  const isHighlighted = selected && (edge.source === selected.id || edge.target === selected.id);
+                  const isHighlighted = highlightedEdges.has(i);
                   return <GraphEdge key={i} x1={p1.x + 74} y1={p1.y} x2={p2.x - 74} y2={p2.y} label={edge.type} highlighted={isHighlighted} />;
                 })}
                 {lineage.nodes?.map(node => {
