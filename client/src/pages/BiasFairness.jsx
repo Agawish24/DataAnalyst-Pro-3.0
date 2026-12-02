@@ -68,13 +68,13 @@ export default function BiasFairness() {
   };
 
   const fs = result?.fairness_summary;
-  const insufficientData = fs?.insufficient_data || false;
   const verdict = fs?.verdict || 'INSUFFICIENT_DATA';
+  const insufficientData = fs?.insufficient_data || fs?.fairness_score_valid === false || verdict === 'INSUFFICIENT_DATA';
   const vstyle = VERDICT_STYLES[verdict] || VERDICT_STYLES.INSUFFICIENT_DATA;
   const VIcon = vstyle.icon;
 
   const clamp01 = (v) => Math.max(0, Math.min(1, v || 0));
-  const pct = (v) => (clamp01(v) * 100).toFixed(0);
+  const pct = (v) => v == null || !Number.isFinite(Number(v)) ? 'N/A' : (clamp01(v) * 100).toFixed(0);
 
   return (
     <div style={{ padding: 24, maxWidth: 1200, margin: '0 auto', color: '#f3f4f6' }}>
@@ -144,7 +144,7 @@ export default function BiasFairness() {
             <div style={{ ...card, background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)', marginBottom: 16 }}>
               <AlertTriangle size={16} color="#f59e0b" style={{ marginRight: 8 }} />
               <span style={{ color: '#f59e0b', fontWeight: 600, fontSize: 13 }}>Insufficient Data:</span>
-              <span style={{ color: '#d1d5db', fontSize: 13, marginLeft: 6 }}>Some groups have fewer than 5 observations. Results may be unreliable. Choose a protected attribute with larger groups.</span>
+              <span style={{ color: '#d1d5db', fontSize: 13, marginLeft: 6 }}>At least one required fairness metric is undefined or a group is too small. Do not interpret the score as a pass; review the recommendations and ensure groups contain enough positive and negative outcomes.</span>
             </div>
           )}
 
@@ -157,7 +157,7 @@ export default function BiasFairness() {
               </div>
             </div>
             {[
-              { label: 'Fairness Score', val: `${fs?.fairness_score ?? '--'}/100`, color: '#a78bfa' },
+              { label: 'Fairness Score', val: fs?.fairness_score_valid === false ? 'Unavailable' : `${fs?.fairness_score ?? '--'}/100`, color: '#a78bfa' },
               { label: 'Disparate Impact', val: fs?.disparate_impact != null ? fs?.disparate_impact?.toFixed(3) : '--', color: fs?.disparate_impact != null && fs?.disparate_impact >= 0.8 ? '#10b981' : '#ef4444' },
               { label: 'DP Difference', val: fs?.demographic_parity_diff?.toFixed(3) ?? '--', color: fs?.demographic_parity_diff < 0.1 ? '#10b981' : '#f59e0b' },
             ].map(({ label, val, color }) => (
@@ -175,7 +175,7 @@ export default function BiasFairness() {
                 <BarChart data={result.group_metrics}>
                   <XAxis dataKey="group" tick={{ fill: '#9ca3af', fontSize: 11 }} />
                   <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={v => `${pct(v)}%`} domain={[0, 1]} />
-                  <Tooltip formatter={v => [`${(clamp01(v) * 100).toFixed(2)}%`]} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
+                  <Tooltip formatter={v => [v == null ? 'N/A' : `${(clamp01(v) * 100).toFixed(2)}%`]} contentStyle={{ background: '#1e1e2e', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }} />
                   <Bar dataKey="positive_rate" name="Positive Rate" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="true_positive_rate" name="True Positive Rate" fill="#6366f1" radius={[4, 4, 0, 0]} />
                 </BarChart>
