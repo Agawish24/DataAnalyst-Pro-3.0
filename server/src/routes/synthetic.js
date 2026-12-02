@@ -23,7 +23,7 @@ router.post('/generate', authenticate, async (req, res) => {
   try {
     const { schema, n_rows = 100, template, seed = 42 } = req.body;
     if (!schema?.length && !template) return res.status(400).json({ error: 'Provide schema or template' });
-    const pyRes = await pyPost('/synthetic/generate', { schema, n_rows, template, seed }, { timeout: 60000 });
+    const pyRes = await pyPost('/synthetic/generate', { schema, n_rows, template, seed }, { timeout: 70000 });
     res.json(pyRes.data);
   } catch (err) {
     return respondPythonError(res, err);
