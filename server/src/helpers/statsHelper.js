@@ -233,7 +233,7 @@ const computeCorrelationMatrix = (rows) => {
     const vals = rows.map(r => r[col]).filter(v => v !== null && v !== undefined && v !== '');
     // Exclude date-like columns — Pearson correlation is not meaningful for dates
     if (isDateLike(vals)) return false;
-    const nums = vals.map(toNumeric).filter(n => !isNaN(n));
+    const nums = vals.map(toNumeric).filter(Number.isFinite);
     // Only include columns that are predominantly numeric
     return nums.length > rows.length * 0.5;
   });
