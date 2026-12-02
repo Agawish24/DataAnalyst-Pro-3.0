@@ -2,15 +2,15 @@
 """
 Torture test suite for checker.py static analysis engine.
 
-Design: isolated defect cases plus clean regression cases for each language (case counts are derived from the test lists).
-Each test case contains exactly ONE deliberate defect and asserts that the
-checker detects it (True Positive). Clean cases (expected=None) assert that
-NO error is reported.
+Design: isolated defect cases plus clean regression cases for each language.
+Defect cases (expected is a message keyword) measure true-positive recall.
+Clean cases (expected=None) measure the clean-case pass rate and false positives.
+All denominators are derived from the actual test lists.
 
-This enables honest precision/recall metrics:
-  - Recall = Detected / 50 (capped at 100%, never >100%)
-  - False-positive rate = flagged clean programs / total clean programs
-  - PASS threshold: >= 90% recall (45+/50 isolated defects)
+Reported metrics:
+  - Positive-case recall = detected defect cases / defect cases
+  - Clean-case pass rate = unflagged clean cases / clean cases
+  - Target: >= 90% positive-case recall and zero false positives
 
 Run:  python torture_test.py
 """
