@@ -136,7 +136,7 @@ async function createSchema() {
   )`);
 
   await q(`CREATE TABLE IF NOT EXISTS business_questions (
-    id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id),
+    id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     dataset_id INTEGER, question TEXT NOT NULL, answer JSONB DEFAULT '{}',
     created_at TIMESTAMP DEFAULT NOW()
   )`);
