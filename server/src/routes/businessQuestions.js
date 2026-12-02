@@ -73,7 +73,7 @@ const jsSideDetection = (rows, targetCol, stats) => {
   }
 
   // Missing values
-  const missingPct = ((rows.length - (stats.count || rows.length)) / rows.length * 100);
+  const missingPct = ((rows.length - (stats.count ?? rows.length)) / rows.length * 100);
   if (missingPct > 5) {
     findings.push({
       type: 'missing_data',
@@ -315,7 +315,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
         severity: Math.abs(r) > 0.7 ? 'high' : 'medium',
         confidence: Math.min(1, (Math.abs(r) - 0.4) / 0.6),
         title: `${r > 0 ? 'Positive' : 'Negative'} correlation: "${col}" ↔ "${targetCol}" (r=${r.toFixed(2)})`,
-        detail: `Pearson r = ${r.toFixed(2)}. Changes in "${col}" explain ${(r * r * 100).toFixed(0)}% of variance in "${targetCol}". This ${r > 0 ? 'co-movement' : 'inverse relationship'} is statistically significant.`,
+        detail: `Pearson r = ${r.toFixed(2)}. In this sample, "${col}" has a ${r > 0 ? 'positive' : 'negative'} linear association with "${targetCol}" (r² = ${(r * r).toFixed(2)}). This is an association, not evidence of causation or statistical significance.`,
         metric: col,
         correlation: r,
         method: 'Pearson',
