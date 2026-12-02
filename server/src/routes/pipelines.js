@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
+const { quotePgIdentifier } = require('../utils/sqlIdentifiers');
 const { removeDuplicates, fillMissingValues, dropMissingRows, normalizeColumn, trimStrings } = require('../helpers/dataClean');
 
 const router = express.Router();
@@ -80,7 +81,10 @@ router.post('/:id/run', authenticate, async (req, res) => {
           if (!srcCheck.rows.length) return res.status(404).json({ error: 'Source dataset not found or access denied' });
 
           // Check total row count before reading — prevent pipeline from silently processing only a sample
-          const countResult = await pool.query(`SELECT COUNT(*) as cnt FROM "data_${src.dataset_id}"`);
+          const srcDatasetId = Number(src.dataset_id);
+          if (!Number.isSafeInteger(srcDatasetId) || srcDatasetId <= 0) throw new Error("Invalid source dataset ID");
+          const sourceTable = quotePgIdentifier("data_" + srcDatasetId);
+          const countResult = await pool.query(`SELECT COUNT(*) as cnt FROM ${sourceTable}`);
           const totalRows = parseInt(countResult.rows[0].cnt);
           if (totalRows > MAX_ROWS_PIPELINE) {
             await pool.query(
@@ -90,7 +94,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
             return res.status(400).json({ error: `Dataset has ${totalRows.toLocaleString()} rows, which exceeds the pipeline limit of ${MAX_ROWS_PIPELINE.toLocaleString()} rows.` });
           }
 
-          const data = await pool.query(`SELECT * FROM "data_${src.dataset_id}"`);
+          const data = await pool.query(`SELECT * FROM ${sourceTable}`);
         let rows = data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
         snapshots[src.dataset_id] = rows; // save for rollback
         const before = rows.length;
@@ -193,6 +197,8 @@ router.post('/:id/rollback', authenticate, async (req, res) => {
 
 router.get('/:id/runs', authenticate, async (req, res) => {
   try {
+    const owned = await pool.query('SELECT id FROM pipelines WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
+    if (!owned.rows.length) return res.status(404).json({ error: 'Pipeline not found' });
     const result = await pool.query('SELECT * FROM pipeline_runs WHERE pipeline_id=$1 ORDER BY started_at DESC LIMIT 20', [req.params.id]);
     res.json(result.rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
