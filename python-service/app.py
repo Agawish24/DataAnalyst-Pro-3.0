@@ -1381,17 +1381,22 @@ def explain():
         X_means = X.mean()
         for i in range(min(5, len(X))):
             row_x = X.iloc[[i]]
-            pred = float(model.predict(row_x)[0])
+            predicted_class_idx = int(model.predict(row_x)[0]) if task_type == 'classification' else None
+            predicted_class = str(le_y.inverse_transform([predicted_class_idx])[0]) if task_type == 'classification' else None
+            pred = float(model.predict_proba(row_x)[0, predicted_class_idx]) if task_type == 'classification' else float(model.predict(row_x)[0])
             contribs = []
             for col in feature_cols:
                 perturbed = row_x.copy()
                 perturbed[col] = float(X_means[col])
-                delta = pred - float(model.predict(perturbed)[0])
+                perturbed_pred = float(model.predict_proba(perturbed)[0, predicted_class_idx]) if task_type == 'classification' else float(model.predict(perturbed)[0])
+                delta = pred - perturbed_pred
                 contribs.append({'feature': col, 'value': float(row_x[col].iloc[0]), 'contribution': round(delta, 4)})
             contribs.sort(key=lambda x: abs(x['contribution']), reverse=True)
             local_explanations.append({
                 'row': i,
                 'prediction': round(pred, 4),
+                'prediction_kind': 'predicted_class_probability' if task_type == 'classification' else 'regression_value',
+                'predicted_class': predicted_class,
                 'actual': str(df[target_col].iloc[i]),
                 'contributions': contribs[:8],
             })
