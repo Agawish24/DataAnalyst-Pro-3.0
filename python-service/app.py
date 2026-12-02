@@ -175,20 +175,43 @@ def clustering():
         if not ok:
             return jsonify({'error': err}), 400
         features = body.get('features', [])
-        n_clusters = int(body.get('n_clusters', 3))
+        try:
+            n_clusters = int(body.get('n_clusters', 3))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'n_clusters must be an integer'}), 400
         algorithm = body.get('algorithm', 'kmeans')
 
         if not features:
             features = list(df.select_dtypes(include=[np.number]).columns)
+        else:
+            features = [c for c in features if c in df.columns]
+        if not features:
+            return jsonify({'error': 'No valid clustering features provided'}), 400
+        non_numeric_features = [c for c in features if not pd.api.types.is_numeric_dtype(df[c])]
+        if non_numeric_features:
+            return jsonify({'error': 'Clustering features must be numeric: ' + ', '.join(non_numeric_features[:10])}), 400
 
-        df_clean = df[features].dropna()
+        df_clean = df[features].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(df_clean) < 5:
+            return jsonify({'error': 'Need at least 5 complete finite rows for clustering'}), 400
+        if algorithm != 'dbscan' and (n_clusters < 1 or n_clusters > len(df_clean)):
+            return jsonify({'error': f'n_clusters must be between 1 and {len(df_clean)}'}), 400
         scaler = StandardScaler()
         X = scaler.fit_transform(df_clean)
 
         if algorithm == 'dbscan':
-            model = DBSCAN(eps=body.get('eps', 0.5), min_samples=body.get('min_samples', 5))
-        else:
+            try:
+                eps = float(body.get('eps', 0.5))
+                min_samples = int(body.get('min_samples', 5))
+            except (TypeError, ValueError):
+                return jsonify({'error': 'DBSCAN eps must be numeric and min_samples must be an integer'}), 400
+            if not np.isfinite(eps) or eps <= 0 or min_samples < 1:
+                return jsonify({'error': 'DBSCAN eps must be finite and positive; min_samples must be at least 1'}), 400
+            model = DBSCAN(eps=eps, min_samples=min_samples)
+        elif algorithm == 'kmeans':
             model = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
+        else:
+            return jsonify({'error': 'algorithm must be kmeans or dbscan'}), 400
 
         labels = model.fit_predict(X)
         df_clean = df_clean.copy()
