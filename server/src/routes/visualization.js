@@ -318,7 +318,10 @@ router.get('/embed/:chartId', authenticate, async (req, res) => {
     );
     if (!chart.rows.length) return res.status(404).json({ error: 'Chart not found' });
     const c = chart.rows[0];
-    const host = process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : 'http://localhost:5000';
+    const configuredHost = process.env.APP_URL || process.env.PUBLIC_URL || process.env.RAILWAY_PUBLIC_DOMAIN || process.env.REPLIT_DEV_DOMAIN;
+    const host = configuredHost
+      ? (/^https?:\/\//i.test(configuredHost) ? configuredHost : `https://${configuredHost}`).replace(/\/+$/, '')
+      : `${req.protocol}://${req.get('host')}`;
     const iframeCode = `<iframe src="${host}/visualization?chart=${c.id}" width="800" height="500" frameborder="0" style="border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,0.3);"></iframe>`;
     const apiSnippet = `// Fetch chart data via API\nconst res = await fetch('/api/visualization/charts', {\n  headers: { Authorization: 'Bearer YOUR_TOKEN' }\n});\nconst charts = await res.json();\nconst chart = charts.find(c => c.id === ${c.id});`;
     res.json({ chartId: c.id, name: c.name, iframeCode, apiSnippet, config: c.config });
