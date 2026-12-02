@@ -12,11 +12,37 @@ const pythonUnavailable = (res, reason = 'not configured') => {
   return res.status(503).json({ error: 'Python ML service unavailable' });
 };
 
-const getDatasetRows = async (datasetId, limit = 5000) => {
+const getDatasetRows = async (datasetId, limit = 5000, strategy = 'representative') => {
+  const parsedDatasetId = Number(datasetId);
+  if (!Number.isSafeInteger(parsedDatasetId) || parsedDatasetId <= 0) throw new Error('Invalid dataset ID');
   const parsedLimit = Number.parseInt(limit, 10);
   const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 10000) : 5000;
-  const data = await pool.query(`SELECT * FROM data_${datasetId} ORDER BY row_index ASC LIMIT $1`, [safeLimit]);
-  return data.rows.map(r => { const { row_index, ...rest } = r; return rest; });
+  const tableName = `data_${parsedDatasetId}`;
+  const data = strategy === 'time-series'
+    ? await pool.query(
+        `WITH ranked AS (
+           SELECT t.*,
+             ROW_NUMBER() OVER (ORDER BY row_index ASC) AS __internal_sample_rank,
+             COUNT(*) OVER () AS __internal_sample_total
+           FROM ${tableName} t
+         )
+         SELECT * FROM ranked
+         WHERE MOD(__internal_sample_rank - 1, GREATEST(1, CEIL(__internal_sample_total::numeric / $1)::bigint)) = 0
+            OR __internal_sample_rank = __internal_sample_total
+         ORDER BY __internal_sample_rank
+         LIMIT $1`,
+        [safeLimit]
+      )
+    : await pool.query(
+        `SELECT * FROM ${tableName}
+         ORDER BY md5(row_index::text || ':' || $1::text)
+         LIMIT $2`,
+        [parsedDatasetId, safeLimit]
+      );
+  return data.rows.map(r => {
+    const { row_index, __internal_sample_rank, __internal_sample_total, ...rest } = r;
+    return rest;
+  });
 };
 
 const requirePython = (res) => {
@@ -94,7 +120,7 @@ router.post('/:datasetId/forecast', authenticate, async (req, res) => {
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    const rows = await getDatasetRows(datasetId);
+    const rows = await getDatasetRows(datasetId, 5000, 'time-series');
     const { dateCol, valueCol, date_col, value_col, ...rest } = req.body;
     const payload = { ...rest, data: rows, date_column: dateCol || date_col || req.body.date_column, value_column: valueCol || value_col || req.body.value_column };
     const response = await pyPost('/analytics/forecast', payload, { timeout: 70000 });
@@ -152,7 +178,7 @@ router.post('/:datasetId/prophet', authenticate, async (req, res) => {
       [datasetId, req.user.id, req.user.role]
     );
     if (!ds.rows.length) return res.status(404).json({ error: 'Dataset not found' });
-    const rows = await getDatasetRows(datasetId, 5000);
+    const rows = await getDatasetRows(datasetId, 5000, 'time-series');
     const { dateCol, valueCol, ...rest } = req.body;
     const payload = { ...rest, rows, date_col: dateCol || req.body.date_col, value_col: valueCol || req.body.value_col };
     const response = await pyPost('/prophet-forecast', payload, { timeout: 110000 });
