@@ -67,7 +67,7 @@ const writeLineage = async (datasetId, eventType, actor, metadata) => {
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/', authenticate, async (req, res) => {
   try {
-    // Return own scenarios + shared team scenarios
+    // Return scenarios created by the authenticated user
     const result = await pool.query(
       `SELECT s.*, d.name as dataset_name
        FROM scenarios s LEFT JOIN datasets d ON s.dataset_id=d.id
@@ -81,9 +81,19 @@ router.get('/', authenticate, async (req, res) => {
 
 router.post('/', authenticate, async (req, res) => {
   try {
-    const { name, description = '', dataset_id, variables = [], assumptions = {}, shared = false } = req.body;
+    const { name, description = '', dataset_id, variables = [], assumptions = {} } = req.body;
     if (!name) return res.status(400).json({ error: 'Name required' });
-    // Add shared column gracefully — use DO UPDATE in case it doesn't exist
+    if (dataset_id !== undefined && dataset_id !== null && dataset_id !== '') {
+      const parsedDatasetId = Number(dataset_id);
+      if (!Number.isSafeInteger(parsedDatasetId) || parsedDatasetId <= 0) {
+        return res.status(400).json({ error: 'Invalid dataset ID' });
+      }
+      const access = await pool.query(
+        "SELECT id FROM datasets WHERE id=$1 AND (uploaded_by=$2 OR $3='admin')",
+        [parsedDatasetId, req.user.id, req.user.role]
+      );
+      if (!access.rows.length) return res.status(404).json({ error: 'Dataset not found or access denied' });
+    }
     let result;
     result = await pool.query(
       `INSERT INTO scenarios (name, description, dataset_id, variables, assumptions, created_by)
