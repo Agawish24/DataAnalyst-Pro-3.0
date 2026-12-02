@@ -26,6 +26,14 @@ const groqChat = (messages, model = 'llama-3.1-8b-instant') => new Promise((reso
 });
 
 // ── Python multi-method anomaly detection ────────────────────────────────────
+const sampleRowsEvenly = (rows, limit) => {
+  if (rows.length <= limit) return rows;
+  if (limit <= 1) return [rows[0]];
+  return Array.from({ length: limit }, (_, i) =>
+    rows[Math.round(i * (rows.length - 1) / (limit - 1))]
+  );
+};
+
 const runMultiMethodAnomalyDetection = async (rows, numericCols, targetCol) => {
   try {
     const r = await pyPostBQ('/anomaly/multi-method', {
@@ -295,7 +303,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
 
   // 2. Run multi-method ML anomaly detection + JS statistical detection in parallel
   const [mlResult] = await Promise.all([
-    numericCols.length > 0 ? runMultiMethodAnomalyDetection(rows.slice(0, 3000), numericCols.slice(0, 8), targetCol) : Promise.resolve(null),
+    numericCols.length > 0 ? runMultiMethodAnomalyDetection(sampleRowsEvenly(rows, 3000), numericCols.slice(0, 8), targetCol) : Promise.resolve(null),
   ]);
 
   // 3. JS-side statistical findings
@@ -383,6 +391,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
       sourceRowsTotal: Number(ds?.row_count) || rows.length,
       rowsSampled: rows.length < (Number(ds?.row_count) || rows.length),
       anomalyRowsAnalyzed: Math.min(rows.length, 3000),
+      anomalySampleStrategy: 'Deterministic evenly spaced rows across the loaded row-index range',
       numericColumns: numericCols.length,
       categoricalColumns: categoricalCols.length,
       columns: cols.length,
