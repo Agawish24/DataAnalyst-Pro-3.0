@@ -103,6 +103,7 @@ router.post('/:id/run', authenticate, async (req, res) => {
           else if (operation === 'drop_missing_rows') rows = dropMissingRows(rows, parameters.columns || []);
           else if (operation === 'normalize') rows = normalizeColumn(rows, parameters.column, parameters.method || 'minmax');
           else if (operation === 'trim_strings') rows = trimStrings(rows);
+          else throw new Error(`Unsupported pipeline operation: ${String(operation)}`);
         }
 
         const dst = p.destination_config || {};
