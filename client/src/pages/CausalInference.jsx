@@ -27,7 +27,8 @@ export default function CausalInference() {
     try {
       const controlCols = cols.filter(c => c !== treatment && c !== outcome);
       const r = await api.post(`/causal/${activeDataset.id}/run`,
-        { treatment_col: treatment, outcome_col: outcome, control_cols: controlCols });
+        { treatment_col: treatment, outcome_col: outcome, control_cols: controlCols },
+        { timeout: 150000 });
       setResult(r.data);
       toast.success('Causal inference complete');
     } catch (e) {
