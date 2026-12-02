@@ -346,17 +346,29 @@ async function ensureMissingTables() {
     )`);
     console.log('[startup] Core tables verified/created');
   } catch (e) {
-    console.warn('[startup] Table creation warning:', e.message);
+    console.error('[startup] Required table initialization failed:', e.message);
+    throw e;
   }
 }
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on port ${PORT}`);
-  ensureMissingTables();
+let server;
+
+async function startServer() {
+  await ensureMissingTables();
   if (process.env.AUTO_SEED === 'true') {
     console.log('[startup] AUTO_SEED=true — running seed...');
-    require('../seed').seed().then(() => console.log('[startup] Auto-seed complete')).catch(e => console.warn('[startup] Auto-seed failed:', e.message));
+    await require('../seed').seed();
+    console.log('[startup] Auto-seed complete');
   }
+  server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+startServer().catch(async (error) => {
+  console.error('[startup] Refusing to start without required database initialization:', error.message);
+  try { await pool.end(); } catch (_) { /* preserve startup failure */ }
+  process.exitCode = 1;
 });
 
 // Graceful shutdown
