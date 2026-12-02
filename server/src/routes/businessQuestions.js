@@ -206,7 +206,7 @@ const buildRecommendations = (intent, findings, targetCol, mlSummary) => {
   if (mlSummary?.anomalies_found > 0) {
     const highConf = mlSummary.high_confidence || 0;
     if (highConf > 0) {
-      recs.push(`${highConf} records flagged by ≥3 detection methods with high confidence — investigate these rows for data quality issues, fraudulent entries, or genuine business events.`);
+      recs.push(`${highConf} records show high agreement across the detection methods that successfully ran — investigate these rows for data quality issues, fraudulent entries, or genuine business events.`);
     }
     const topCol = Object.entries(mlSummary.column_anomaly_counts || {}).sort((a, b) => b[1] - a[1])[0];
     if (topCol) recs.push(`"${topCol[0]}" has the most anomalous values (${topCol[1]} flagged) — audit this column's data pipeline for ingestion errors or upstream source changes.`);
@@ -331,7 +331,7 @@ const analyzeRootCause = async (question, datasetId, userId, userRole) => {
       severity: mlSummary.anomaly_rate > 10 ? 'high' : 'medium',
       confidence: Math.min(1, mlSummary.high_confidence / Math.max(1, mlSummary.anomalies_found)),
       title: `${mlSummary.anomalies_found} anomalous records detected (${mlSummary.anomaly_rate}% of data)`,
-      detail: `${formatAnomalyMethodSummary(mlSummary)} ${mlSummary.high_confidence || 0} records confirmed by ≥3 methods.`,
+      detail: `${formatAnomalyMethodSummary(mlSummary)} ${mlSummary.high_confidence || 0} records show high agreement across the methods that successfully ran.`,
       metric: targetCol,
       method: 'Multi-Method ML',
       mlSummary,
