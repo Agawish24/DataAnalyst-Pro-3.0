@@ -792,7 +792,7 @@ def automl():
 
         # Preserve feature-missing rows so the fold-local SimpleImputer can handle them.
         # Only rows without a target are unusable for supervised training.
-        df_clean = df[feature_cols + [target_col]].dropna(subset=[target_col]).copy()
+        df_clean = df[feature_cols + [target_col]].replace([np.inf, -np.inf], np.nan).dropna(subset=[target_col]).copy()
         if len(df_clean) < 20:
             return jsonify({'error': 'Need at least 20 rows for AutoML'}), 400
 
