@@ -87,7 +87,7 @@ const writeLineage = async (datasetId, endpoint, apiKey, rowsReturned = 0) => {
   if (!datasetId) return;
   try {
     await pool.query(
-      `INSERT INTO lineage (dataset_id, event_type, actor, metadata)
+      `INSERT INTO lineage_events (dataset_id, event_type, actor, metadata)
        VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
       [datasetId, 'api_query', `apikey:${apiKey.key_prefix}`,
        JSON.stringify({ endpoint, key_name: apiKey.name, key_id: apiKey.id, rows_returned: rowsReturned, queried_at: new Date().toISOString() })]
