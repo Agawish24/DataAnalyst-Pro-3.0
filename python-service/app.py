@@ -2159,10 +2159,7 @@ def causal():
                 elif use_reg:
                     # Bootstrap regression-adjusted ATE
                     try:
-                        Xcb = df_valid.iloc[idx][control_cols].copy()
-                        for col in Xcb.select_dtypes(include='object').columns:
-                            Xcb[col] = LabelEncoder().fit_transform(Xcb[col].astype(str))
-                        Xcb = Xcb.fillna(Xcb.mean(numeric_only=True)).fillna(0).values
+                        Xcb = Xc[idx]
                         om_b = LinearRegression()
                         Xfb = np.column_stack([Xcb, tb.reshape(-1, 1)])
                         om_b.fit(Xfb, yb)
