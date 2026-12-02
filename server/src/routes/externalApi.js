@@ -118,7 +118,9 @@ const groqChat = (messages) => new Promise((resolve, reject) => {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Length': Buffer.byteLength(body) }
   }, res => { let d = ''; res.on('data', c => d += c); res.on('end', () => { try { resolve(JSON.parse(d)); } catch { reject(); } }); });
-  req.on('error', reject); req.write(body); req.end();
+  req.on('error', reject);
+  req.setTimeout(20000, () => req.destroy(new Error('Groq request timed out after 20 seconds')));
+  req.write(body); req.end();
 });
 
 // ════════════════════════════════════════════════════════════════════════════
