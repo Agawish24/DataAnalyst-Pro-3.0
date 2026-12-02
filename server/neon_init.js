@@ -259,6 +259,13 @@ async function createSchema() {
     created_at TIMESTAMP DEFAULT NOW()
   )`);
 
+  await q(`CREATE TABLE IF NOT EXISTS lineage_events (
+    id SERIAL PRIMARY KEY, dataset_id INTEGER REFERENCES datasets(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL, actor TEXT, metadata JSONB DEFAULT '{}',
+    created_at TIMESTAMP DEFAULT NOW()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_lineage_events_dataset_created ON lineage_events(dataset_id, created_at DESC)');
+
   await q(`CREATE TABLE IF NOT EXISTS lineage_edges (
     id SERIAL PRIMARY KEY, source_node TEXT NOT NULL, target_node TEXT NOT NULL,
     relationship TEXT NOT NULL, created_at TIMESTAMP DEFAULT NOW()
