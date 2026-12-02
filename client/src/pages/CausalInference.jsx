@@ -20,8 +20,9 @@ export default function CausalInference() {
   const schema = Array.isArray(activeDataset?.schema) ? activeDataset.schema : [];
   const cols = schema.map(c => c.name);
   const availableControls = cols.filter(c => c !== treatment && c !== outcome);
+  const defaultControls = availableControls.filter(col => !/(^id$|_id$|uuid|guid|_key$)/i.test(col));
   const controlCols = selectedControls === null
-    ? availableControls
+    ? defaultControls
     : availableControls.filter(c => selectedControls.includes(c));
 
   const run = async () => {
@@ -109,7 +110,7 @@ export default function CausalInference() {
                     type="checkbox"
                     checked={checked}
                     onChange={e => {
-                      const current = selectedControls === null ? availableControls : selectedControls;
+                      const current = selectedControls === null ? defaultControls : selectedControls;
                       setSelectedControls(e.target.checked
                         ? [...current, col]
                         : current.filter(value => value !== col));
