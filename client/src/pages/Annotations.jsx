@@ -65,12 +65,12 @@ export default function Annotations() {
 
   const update = async (id) => {
     try { await api.put(`/annotations/${id}`, { content: editContent }); setEditId(null); loadAnnotations(); toast.success('Updated'); }
-    catch (e) { toast.error('Failed'); }
+    catch { toast.error('Failed'); }
   };
 
   const del = async (id) => {
     try { await api.delete(`/annotations/${id}`); loadAnnotations(); toast.success('Deleted'); }
-    catch (e) { toast.error('Not authorized'); }
+    catch { toast.error('Not authorized'); }
   };
 
   const groupedByType = annotations.reduce((acc, a) => {
