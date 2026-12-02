@@ -177,8 +177,12 @@ router.delete('/annotations/:id', authenticate, async (req, res) => {
 // Sharing
 router.post('/share', authenticate, async (req, res) => {
   try {
-    const { resource_type, resource_id, shared_with_email, permission = 'read', expires_at } = req.body;
-    const user = await pool.query('SELECT id FROM users WHERE email=$1', [shared_with_email]);
+    const { resource_type, resource_id, shared_with_email, permission = 'read' } = req.body;
+    const email = typeof shared_with_email === 'string' ? shared_with_email.trim() : '';
+    if (!email || email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'A valid recipient email is required' });
+    }
+    const user = await pool.query('SELECT id, email FROM users WHERE LOWER(email)=LOWER($1)', [email]);
     if (!user.rows.length) return res.status(404).json({ error: 'User not found' });
 
     // Verify the caller owns the resource being shared
@@ -190,7 +194,7 @@ router.post('/share', authenticate, async (req, res) => {
     const result = await pool.query(
       `INSERT INTO shares (resource_type, resource_id, shared_by, shared_with_email, permissions)
        VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING *`,
-      [resource_type, resource_id, req.user.id, user.rows[0].id, permission]
+      [resource_type, resource_id, req.user.id, user.rows[0].email, permission]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -199,12 +203,18 @@ router.post('/share', authenticate, async (req, res) => {
 // Revoke a share — only the share creator or dataset owner can revoke
 router.delete('/shares/:resourceType/:resourceId/:sharedWithEmail', authenticate, async (req, res) => {
   try {
-    const { resourceType, resourceId, sharedWithEmail } = req.params;
+    // Express has already percent-decoded route parameters once. Do not decode again:
+    // a second decode can corrupt valid addresses containing encoded characters.
+    const { resourceType, resourceId } = req.params;
+    const sharedWithEmail = typeof req.params.sharedWithEmail === 'string' ? req.params.sharedWithEmail.trim() : '';
+    if (!sharedWithEmail || sharedWithEmail.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(sharedWithEmail)) {
+      return res.status(400).json({ error: 'A valid recipient email is required' });
+    }
     // Verify the share exists and the caller is authorized
     const shareCheck = await pool.query(
       `SELECT s.*, d.uploaded_by FROM shares s
        LEFT JOIN datasets d ON s.resource_type='dataset' AND s.resource_id::text = d.id::text
-       WHERE s.resource_type=$1 AND s.resource_id=$2 AND s.shared_with_email=$3`,
+       WHERE s.resource_type=$1 AND s.resource_id=$2 AND LOWER(s.shared_with_email)=LOWER($3)`,
       [resourceType, resourceId, sharedWithEmail]
     );
     if (!shareCheck.rows.length) return res.status(404).json({ error: 'Share not found' });
@@ -216,7 +226,7 @@ router.delete('/shares/:resourceType/:resourceId/:sharedWithEmail', authenticate
       return res.status(403).json({ error: 'Not authorized to revoke this share' });
     }
     await pool.query(
-      'DELETE FROM shares WHERE resource_type=$1 AND resource_id=$2 AND shared_with_email=$3',
+      'DELETE FROM shares WHERE resource_type=$1 AND resource_id=$2 AND LOWER(shared_with_email)=LOWER($3)',
       [resourceType, resourceId, sharedWithEmail]
     );
     res.json({ message: 'Share revoked' });
@@ -226,7 +236,7 @@ router.delete('/shares/:resourceType/:resourceId/:sharedWithEmail', authenticate
 router.get('/shares/:resourceType/:resourceId', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT s.*, u.name as shared_with_name, u.email as shared_with_email FROM shares s LEFT JOIN users u ON s.shared_with=u.id
+      `SELECT s.*, u.name as shared_with_name FROM shares s LEFT JOIN users u ON LOWER(u.email)=LOWER(s.shared_with_email)
        WHERE s.resource_type=$1 AND s.resource_id=$2 AND s.shared_by=$3`,
       [req.params.resourceType, req.params.resourceId, req.user.id]
     );
