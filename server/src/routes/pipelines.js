@@ -120,6 +120,19 @@ router.post('/:id/run', authenticate, async (req, res) => {
           const txClient = await pool.connect();
           try {
             await txClient.query('BEGIN');
+            const snapshotTable = `pipeline_snapshot_${runId}`;
+            const quotedSnapshotTable = quotePgIdentifier(snapshotTable);
+            await txClient.query(`CREATE TABLE ${quotedSnapshotTable} AS SELECT * FROM data_${dst.dataset_id}`);
+            const versionResult = await txClient.query(
+              'SELECT COALESCE(MAX(version_number), 0) + 1 AS next_version FROM dataset_versions WHERE dataset_id=$1',
+              [dst.dataset_id]
+            );
+            const destinationCount = await txClient.query(`SELECT COUNT(*)::int AS count FROM data_${dst.dataset_id}`);
+            await txClient.query(
+              `INSERT INTO dataset_versions (dataset_id, version_number, snapshot_table, change_summary, row_count, created_by)
+               VALUES ($1,$2,$3,$4,$5,$6)`,
+              [dst.dataset_id, versionResult.rows[0].next_version, snapshotTable, `Pipeline run ${runId} pre-run snapshot`, destinationCount.rows[0].count, req.user.id]
+            );
             await txClient.query(`TRUNCATE data_${dst.dataset_id}`);
             const batchSize = 500;
             for (let i = 0; i < rows.length; i += batchSize) {
