@@ -316,13 +316,22 @@ def forecast():
             return jsonify({'error': err}), 400
         value_col = body.get('value_column')
         date_col = body.get('date_column')
-        periods = int(body.get('periods', 10))
+        try:
+            periods = int(body.get('periods', 10))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Forecast periods must be an integer'}), 400
         method = body.get('method', 'exponential')
+        if periods < 1 or periods > 365:
+            return jsonify({'error': 'Forecast periods must be between 1 and 365'}), 400
+        if method not in ('arima', 'exponential'):
+            return jsonify({'error': 'Forecast method must be arima or exponential'}), 400
 
         if not value_col or value_col not in df.columns:
             return jsonify({'error': f'Value column "{value_col}" not found'}), 400
 
-        # Sort by date column if provided, otherwise use input order
+        # Sort by date column if provided, otherwise use input order.
+        if date_col and date_col not in df.columns:
+            return jsonify({'error': f'Date column "{date_col}" not found'}), 400
         if date_col and date_col in df.columns:
             df_sorted = df.copy()
             df_sorted['_date_parsed'] = pd.to_datetime(df_sorted[date_col], errors='coerce')
