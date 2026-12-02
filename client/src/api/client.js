@@ -5,7 +5,22 @@ const api = axios.create({
   timeout: 30000,
 });
 
+// Match browser-side timeouts to the longer-running backend ML request budgets.
+const endpointTimeouts = [
+  [/^\\/automl(?:\\/|$)/, 210000],
+  [/^\\/benchmarks(?:\\/|$)/, 210000],
+  [/^\\/(?:explainable-ai|causal)(?:\\/|$)/, 150000],
+  [/^\\/business-questions\\/analyze(?:\\/|$)/, 45000],
+  [/^\\/synthetic\\/generate(?:\\/|$)/, 90000],
+  [/^\\/scenarios\\/(?:monte-carlo|run)(?:\\/|$)/, 90000],
+];
+
 api.interceptors.request.use(config => {
+  const requestPath = String(config.url || '').split('?')[0];
+  const matchedTimeout = endpointTimeouts.find(([pattern]) => pattern.test(requestPath))?.[1];
+  if (matchedTimeout && (config.timeout == null || config.timeout === api.defaults.timeout)) {
+    config.timeout = matchedTimeout;
+  }
   const token = localStorage.getItem('token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
