@@ -29,8 +29,10 @@ echo "[start.sh] Python PID: $PYTHON_PID"
 echo "[start.sh] Waiting for Python service to be ready (up to 60s)..."
 PYTHON_READY=0
 for i in $(seq 1 60); do
-  if ! kill -0 $PYTHON_PID 2>/dev/null; then
-      echo "[start.sh] WARNING: Python process died before becoming ready. ML features will return 503."
+  if ! kill -0 "$PYTHON_PID" 2>/dev/null; then
+      echo "[start.sh] ERROR: Python process exited before becoming ready."
+      wait "$PYTHON_PID" || true
+      exit 1
   fi
   if python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)" > /dev/null 2>&1; then
     echo "[start.sh] Python service ready after ${i}s."
@@ -40,8 +42,11 @@ for i in $(seq 1 60); do
   sleep 1
 done
 
-if [ $PYTHON_READY -eq 0 ]; then
-  echo "[start.sh] WARNING: Python service not ready, continuing anyway (ML features will return 503)"
+if [ "$PYTHON_READY" -eq 0 ]; then
+  echo "[start.sh] ERROR: Python service did not become ready within 60 seconds; refusing to start Node."
+  kill "$PYTHON_PID" 2>/dev/null || true
+  wait "$PYTHON_PID" 2>/dev/null || true
+  exit 1
 fi
 
 cd "$ROOT_DIR"
